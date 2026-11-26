@@ -1,7 +1,7 @@
 # MrochkoDent
 
 Сайт стоматології з онлайн-записом, CRM для персоналу та CMS для контенту.
-Зараз у репозиторії backend бронювання (послуги, лікарі, розклад, заявки). Послуги, лікарів і розклад поки що заводять через `/admin/*` у Swagger.
+Зараз у репозиторії backend бронювання (послуги, лікарі, розклад, заявки) і публічна сторінка запису `/booking`. Послуги, лікарів і розклад поки що заводять через `/admin/*` у Swagger.
 
 - `apps/web`: Next.js (App Router, TypeScript, Tailwind), публічний сайт та адмінка.
 - `apps/api`: NestJS (REST, Swagger, Prisma), бізнес-логіка і доступ до БД.
@@ -24,6 +24,7 @@ pnpm dev               # web і API у режимі watch
 | Що | Адреса |
 | --- | --- |
 | Сайт | http://localhost:3000 |
+| Запис на прийом | http://localhost:3000/booking |
 | API | http://localhost:4000 |
 | Swagger UI | http://localhost:4000/docs |
 | OpenAPI JSON | http://localhost:4000/docs-json |

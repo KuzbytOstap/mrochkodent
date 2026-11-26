@@ -40,3 +40,4 @@ pnpm --filter api prisma:migrate             # після зміни prisma/sche
 - Перетини прийомів забороняє обмеження `appointments_no_overlap` у БД, написане SQL-кодом у міграції (Prisma schema його не бачить). Кожен запис, що створює прийом або змінює його статус, іде через `withDoctorLock` в `AppointmentsService`, інакше одночасні запити закінчуються deadlock.
 - `prisma migrate dev` у Prisma 7 не генерує клієнт: після зміни схеми запусти `pnpm --filter api prisma:generate`.
 - `/admin/*` тимчасово захищені ключем `ADMIN_API_KEY` (`AdminKeyGuard`) до задачі авторизації.
+- Браузер не звертається до API напряму: `apps/web` ходить до нього зі свого сервера через `src/lib/api.ts` (серверні компоненти, route handlers, server functions). Типи контракту описані вручну в `src/lib/booking-types.ts`, звіряй їх зі Swagger.

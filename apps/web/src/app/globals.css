@@ -1,1 +1,20 @@
 @import "tailwindcss";
+
+/* Базові токени. Повний дизайн публічного сайту йде окремою задачею. */
+@theme {
+  --font-sans: var(--font-onest), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-unbounded), var(--font-onest), sans-serif;
+
+  --color-porcelain: #f3f6f4;
+  --color-paper: #ffffff;
+  --color-ink: #12272b;
+  --color-ink-soft: #4b5f62;
+  --color-line: #cddad6;
+  --color-spruce: #0b5d57;
+  --color-spruce-deep: #084641;
+  --color-mint: #dcf1e8;
+  --color-amber: #8f5300;
+  --color-amber-soft: #fff0d2;
+  --color-danger: #b42318;
+  --color-danger-soft: #fdeceb;
+}
