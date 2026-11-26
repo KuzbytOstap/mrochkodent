@@ -30,6 +30,12 @@ export function normalizePhone(raw: string): string | null {
   return value;
 }
 
+/** Український номер групами, як його диктують: +380 50 123 45 67. */
+export function formatPhone(phone: string): string {
+  const match = /^\+380(\d{2})(\d{3})(\d{2})(\d{2})$/.exec(phone);
+  return match ? `+380 ${match.slice(1).join(" ")}` : phone;
+}
+
 export function validateContacts(values: ContactValues): FieldErrors {
   const errors: FieldErrors = {};
   const name = (field: "firstName" | "lastName", empty: string) => {

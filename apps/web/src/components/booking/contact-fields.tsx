@@ -10,7 +10,7 @@ import { Choice } from "./choice";
 // 16px у полях: менший шрифт змушує iOS масштабувати сторінку при фокусі.
 // scroll-margin лишає місце для підпису над полем і помилки під ним, коли
 // браузер прокручує поле у видиму над клавіатурою частину екрана.
-const INPUT =
+export const INPUT =
   "block w-full scroll-mt-20 scroll-mb-28 rounded-lg border border-line bg-paper px-3.5 py-3 text-base placeholder:text-ink-soft/60 focus:border-spruce focus:outline-2 focus:outline-offset-0 focus:outline-spruce aria-invalid:border-danger";
 
 type TextField = "firstName" | "lastName" | "middleName" | "phone" | "email";
@@ -198,7 +198,7 @@ export function ContactFields({
   );
 }
 
-function Field({
+export function Field({
   id,
   label,
   optional,

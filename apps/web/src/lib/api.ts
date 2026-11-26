@@ -27,9 +27,17 @@ export class ApiError extends Error {
  */
 export async function api<T>(
   path: string,
-  init: { method?: "GET" | "POST"; body?: unknown } = {},
+  init: {
+    method?: "GET" | "POST";
+    body?: unknown;
+    /** Додаткові заголовки запиту, наприклад Authorization. */
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<T> {
+  // Спершу передані заголовки: Accept, X-Forwarded-For і Content-Type
+  // функція задає сама.
   const requestHeaders: Record<string, string> = {
+    ...init.headers,
     Accept: "application/json",
   };
   const clientIp = (await headers())

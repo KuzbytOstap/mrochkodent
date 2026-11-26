@@ -1,0 +1,133 @@
+// Типи адмінки заявок. Контракт API: OpenAPI в apps/api (/docs-json), розділ
+// "admin: appointments". Спільного коду між застосунками немає, тому типи
+// описані тут вручну, як і в booking-types.ts.
+
+import type { Appointment, ContactChannel } from "./booking-types";
+
+export type AppointmentStatus = Appointment["status"];
+
+/** AppointmentDto з API: заявка разом із контактами пацієнта. */
+export interface AdminAppointment extends Appointment {
+  source: "PUBLIC" | "STAFF";
+  patientFirstName: string;
+  patientLastName: string;
+  patientMiddleName: string | null;
+  /** E.164, наприклад +380501234567. */
+  phone: string;
+  email: string | null;
+  contactChannel: ContactChannel;
+  comment: string | null;
+  consentAt: string | null;
+  /** Коли заявку підтвердили, відхилили, скасували або вона протермінувалась. */
+  decidedAt: string | null;
+  statusReason: string | null;
+  createdAt: string;
+}
+
+/** Відповідь GET /admin/appointments. */
+export interface AdminAppointmentList {
+  items: AdminAppointment[];
+  /** Скільки записів відповідає фільтру загалом, items може бути менше. */
+  total: number;
+}
+
+/** Фільтр списку. Значення збігається з параметром адреси /admin?status=... */
+export const ADMIN_FILTERS = ["pending", "confirmed", "all"] as const;
+
+export type AdminFilter = (typeof ADMIN_FILTERS)[number];
+
+export const DEFAULT_ADMIN_FILTER: AdminFilter = "pending";
+
+export const ADMIN_FILTER_LABELS: Record<AdminFilter, string> = {
+  pending: "Очікують рішення",
+  confirmed: "Підтверджені",
+  all: "Усі",
+};
+
+export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
+  PENDING: "Очікує рішення",
+  CONFIRMED: "Підтверджена",
+  REJECTED: "Відхилена",
+  CANCELLED: "Скасована",
+  EXPIRED: "Протермінована",
+};
+
+/** Найбільша довжина причини відхилення, яку приймає API. */
+export const REASON_MAX_LENGTH = 500;
+
+/**
+ * Результат підтвердження чи відхилення. Очікувані відмови повертаються
+ * значенням, щоб інтерфейс показав зрозуміле повідомлення.
+ */
+export type DecisionResult =
+  | { ok: true; appointment: AdminAppointment }
+  | {
+      ok: false;
+      /** Заявку вже обробили раніше (API 409). status: її поточний стан, якщо його вдалося дізнатися. */
+      kind: "alreadyDecided";
+      status: AppointmentStatus | null;
+    }
+  | {
+      ok: false;
+      /**
+       * unauthorized: сесії немає або вона закінчилась, треба увійти знову;
+       * notFound: заявки з таким id немає; invalid: API відхилив дані
+       * (наприклад, задовга причина); unavailable: API не відповів або
+       * адмінка не налаштована.
+       */
+      kind: "unauthorized" | "notFound" | "invalid" | "unavailable";
+    };
+
+/** Режим календаря. Значення збігається з параметром адреси /admin/calendar?view=... */
+export const CALENDAR_VIEWS = ["day", "week"] as const;
+
+export type CalendarView = (typeof CALENDAR_VIEWS)[number];
+
+export const CALENDAR_VIEW_LABELS: Record<CalendarView, string> = {
+  day: "День",
+  week: "Тиждень",
+};
+
+/** Записи календаря за проміжок: підтверджені й ті, що очікують рішення. */
+export interface CalendarAppointments {
+  items: AdminAppointment[];
+  /** true, якщо в проміжку більше записів, ніж вмістилося у відповідь. */
+  truncated: boolean;
+}
+
+/** Поля пацієнта, які працівник вводить у ручному записі. */
+export type StaffBookingField = "lastName" | "firstName" | "phone";
+
+/** Ручний запис від персоналу: тіло POST /admin/appointments без каналу зв'язку. */
+export interface StaffBookingRequest {
+  serviceId: string;
+  doctorId: string;
+  /** Початок слота з /booking/availability, ISO. */
+  startsAt: string;
+  firstName: string;
+  lastName: string;
+  phone: string;
+}
+
+/**
+ * Результат ручного запису. conflict: час щойно зайняли; stale: послуга чи
+ * лікар більше не доступні; invalid: API відхилив дані; unauthorized: сесія
+ * закінчилась; unavailable: API не відповів.
+ */
+export type StaffBookingResult =
+  | { ok: true; appointment: AdminAppointment }
+  | {
+      ok: false;
+      kind: "conflict" | "stale" | "invalid" | "unauthorized" | "unavailable";
+      fieldErrors?: Partial<Record<StaffBookingField, string>>;
+    };
+
+/** Стан форми входу для useActionState. */
+export interface LoginState {
+  /**
+   * invalid: неправильний пароль; rateLimited: забагато спроб, треба
+   * зачекати; notConfigured: на сервері не задано ADMIN_PANEL_PASSWORD або
+   * ADMIN_API_KEY.
+   */
+  error?: "invalid" | "rateLimited" | "notConfigured";
+}
