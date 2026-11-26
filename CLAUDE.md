@@ -24,6 +24,7 @@ pnpm workspace: `apps/web` (Next.js) і `apps/api` (NestJS). Команди за
 ```bash
 pnpm db:up && pnpm dev                       # локальний запуск
 pnpm lint && pnpm typecheck && pnpm test && pnpm build   # перевірки перед завершенням задачі
+pnpm test:db                                 # тести бронювання на справжній PostgreSQL (окрема база *_test)
 pnpm --filter api prisma:migrate             # після зміни prisma/schema.prisma
 ```
 
@@ -35,4 +36,7 @@ pnpm --filter api prisma:migrate             # після зміни prisma/sche
 - Один `.env` у корені репозиторію: його читають Docker Compose, Prisma CLI та API. Нові змінні додавай і в `.env.example`.
 - API не підключається до БД під час старту. Так він запускається без бази, а `/health` відповідає 503. Не додавай `$connect()` у `onModuleInit`.
 - Версія TypeScript 6.0: TypeScript 7 ще не підтримують typescript-eslint і `@nestjs/swagger`.
-- Час зберігаємо в UTC, показуємо в `Europe/Kyiv`.
+- Час зберігаємо в UTC, показуємо в `Europe/Kyiv`. Перетворення зібрані в `apps/api/src/common/kyiv-time.ts`.
+- Перетини прийомів забороняє обмеження `appointments_no_overlap` у БД, написане SQL-кодом у міграції (Prisma schema його не бачить). Кожен запис, що створює прийом або змінює його статус, іде через `withDoctorLock` в `AppointmentsService`, інакше одночасні запити закінчуються deadlock.
+- `prisma migrate dev` у Prisma 7 не генерує клієнт: після зміни схеми запусти `pnpm --filter api prisma:generate`.
+- `/admin/*` тимчасово захищені ключем `ADMIN_API_KEY` (`AdminKeyGuard`) до задачі авторизації.

@@ -1,5 +1,6 @@
-// Моделі з'являться разом із задачами бронювання, CRM і CMS.
-// Правила майбутнього запису описані в docs/mvp.md.
+// Правила запису описані в docs/mvp.md.
+// Обмеження, яких Prisma schema не вміє описати (заборона перетинів, CHECK),
+// додані SQL-кодом у міграції.
 
 generator client {
   provider = "prisma-client"
@@ -8,4 +9,143 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+enum AppointmentStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+
+enum AppointmentSource {
+  PUBLIC
+  STAFF
+}
+
+enum ContactChannel {
+  PHONE_CALL
+  SMS
+  VIBER
+  TELEGRAM
+  WHATSAPP
+  EMAIL
+}
+
+model Doctor {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  firstName  String   @map("first_name")
+  lastName   String   @map("last_name")
+  middleName String?  @map("middle_name")
+  specialty  String?
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  services           DoctorService[]
+  workingHours       WorkingHours[]
+  scheduleExceptions ScheduleException[]
+  appointments       Appointment[]
+
+  @@map("doctors")
+}
+
+model Service {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  name            String
+  description     String?
+  durationMinutes Int      @map("duration_minutes")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  doctors      DoctorService[]
+  appointments Appointment[]
+
+  @@map("services")
+}
+
+model DoctorService {
+  doctorId  String @map("doctor_id") @db.Uuid
+  serviceId String @map("service_id") @db.Uuid
+
+  doctor  Doctor  @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@id([doctorId, serviceId])
+  @@index([serviceId])
+  @@map("doctor_services")
+}
+
+/// Регулярний тижневий розклад. Час задається хвилинами від півночі
+/// за місцевим часом Europe/Kyiv, щоб розклад не зсувався при зміні часу.
+model WorkingHours {
+  id          String @id @default(uuid(7)) @db.Uuid
+  doctorId    String @map("doctor_id") @db.Uuid
+  /// ISO 8601: 1 = понеділок, 7 = неділя.
+  weekday     Int    @db.SmallInt
+  startMinute Int    @map("start_minute") @db.SmallInt
+  endMinute   Int    @map("end_minute") @db.SmallInt
+
+  doctor Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+
+  @@index([doctorId, weekday])
+  @@map("working_hours")
+}
+
+/// Виняток на конкретну дату. Якщо на дату є хоча б один виняток, регулярний
+/// розклад цього дня не діє. Рядок без часу означає вихідний, рядок із часом
+/// задає робочий проміжок.
+model ScheduleException {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  doctorId    String   @map("doctor_id") @db.Uuid
+  date        DateTime @db.Date
+  startMinute Int?     @map("start_minute") @db.SmallInt
+  endMinute   Int?     @map("end_minute") @db.SmallInt
+  note        String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  doctor Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+
+  @@index([doctorId, date])
+  @@map("schedule_exceptions")
+}
+
+model Appointment {
+  id        String            @id @default(uuid(7)) @db.Uuid
+  doctorId  String            @map("doctor_id") @db.Uuid
+  serviceId String            @map("service_id") @db.Uuid
+  startsAt  DateTime          @map("starts_at") @db.Timestamptz(3)
+  endsAt    DateTime          @map("ends_at") @db.Timestamptz(3)
+  status    AppointmentStatus
+  source    AppointmentSource
+  /// Заповнене лише для PENDING: момент, після якого заявка протерміновується.
+  expiresAt DateTime?         @map("expires_at") @db.Timestamptz(3)
+
+  patientFirstName  String         @map("patient_first_name")
+  patientLastName   String         @map("patient_last_name")
+  patientMiddleName String?        @map("patient_middle_name")
+  /// E.164, наприклад +380501234567.
+  phone             String
+  email             String?
+  contactChannel    ContactChannel @map("contact_channel")
+  comment           String?
+  /// Час згоди на обробку персональних даних (для публічних заявок).
+  consentAt         DateTime?      @map("consent_at") @db.Timestamptz(3)
+
+  /// Час підтвердження, відхилення, скасування або протермінування.
+  decidedAt    DateTime? @map("decided_at") @db.Timestamptz(3)
+  statusReason String?   @map("status_reason")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  doctor  Doctor  @relation(fields: [doctorId], references: [id], onDelete: Restrict)
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+
+  @@index([doctorId, startsAt])
+  @@index([status, expiresAt])
+  @@index([phone])
+  @@map("appointments")
 }

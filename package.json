@@ -11,6 +11,7 @@
     "lint": "pnpm -r run lint",
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
+    "test:db": "pnpm --filter api run test:db",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down"
   }

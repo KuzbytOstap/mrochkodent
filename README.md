@@ -1,11 +1,11 @@
 # MrochkoDent
 
 Сайт стоматології з онлайн-записом, CRM для персоналу та CMS для контенту.
-Зараз у репозиторії лише локальний фундамент: каркас застосунків, PostgreSQL і `GET /health`.
+Зараз у репозиторії backend бронювання (послуги, лікарі, розклад, заявки). Послуги, лікарів і розклад поки що заводять через `/admin/*` у Swagger.
 
 - `apps/web`: Next.js (App Router, TypeScript, Tailwind), публічний сайт та адмінка.
 - `apps/api`: NestJS (REST, Swagger, Prisma), бізнес-логіка і доступ до БД.
-- `docs/mvp.md`: правила майбутнього запису та відкриті рішення.
+- `docs/mvp.md`: правила запису, їх реалізація та відкриті рішення.
 
 ## Вимоги
 
@@ -17,6 +17,7 @@ Node.js 22.12+, pnpm 10, Docker з Compose.
 cp .env.example .env   # один .env у корені для Docker Compose та API
 pnpm install           # також генерує Prisma Client
 pnpm db:up             # PostgreSQL у Docker, чекає на healthy
+pnpm --filter api exec prisma migrate deploy   # застосувати міграції
 pnpm dev               # web і API у режимі watch
 ```
 
@@ -30,6 +31,8 @@ pnpm dev               # web і API у режимі watch
 
 `GET /health` повертає `200 {"status":"ok","database":"up"}`, а коли БД недоступна, `503 {"status":"error","database":"down"}`.
 
+Адміністративні endpoint (`/admin/*`) потребують заголовка `Authorization: Bearer <ADMIN_API_KEY>`. Згенеруй ключ командою `openssl rand -hex 32` і запиши в `.env`; без нього вони відповідають 401. Налаштування бронювання (`BOOKING_*`) описані в `.env.example`.
+
 Якщо порт 3000 зайнятий, Next.js сам візьме наступний вільний. Порт API задає `API_PORT`, порт БД задає `POSTGRES_PORT` (тоді онови і `DATABASE_URL`).
 
 ## Перевірки
@@ -38,15 +41,18 @@ pnpm dev               # web і API у режимі watch
 pnpm lint        # oxlint (api), eslint (web)
 pnpm typecheck
 pnpm test        # vitest (api), БД не потрібна
+pnpm test:db     # бронювання на справжній PostgreSQL, потрібен pnpm db:up
 pnpm build
 ```
+
+`pnpm test:db` працює в окремій базі з суфіксом `_test` (створює і мігрує її сам), робочі дані не зачіпає.
 
 ## Інше
 
 ```bash
 pnpm db:down                        # зупинити БД, дані лишаються у volume
 docker compose down -v              # зупинити БД і видалити дані
-pnpm --filter api prisma:migrate    # створити і застосувати міграцію (коли з'являться моделі)
+pnpm --filter api prisma:migrate    # створити і застосувати міграцію після зміни schema.prisma
 pnpm --filter api start             # запустити зібраний API
 pnpm --filter web start             # запустити зібраний сайт
 ```
