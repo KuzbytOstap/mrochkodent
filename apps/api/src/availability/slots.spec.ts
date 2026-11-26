@@ -61,7 +61,9 @@ describe('computeSlots', () => {
     const slots = computeSlots(
       schedule({
         workingHours: [tuesday(9 * 60, 11 * 60)],
-        exceptions: [{ date: DATE, startMinute: null, endMinute: null }],
+        exceptions: [
+          { date: DATE, type: 'CLOSED', startMinute: null, endMinute: null },
+        ],
       }),
       [DATE],
       options,
@@ -73,12 +75,105 @@ describe('computeSlots', () => {
     const slots = computeSlots(
       schedule({
         workingHours: [tuesday(9 * 60, 11 * 60)],
-        exceptions: [{ date: DATE, startMinute: 14 * 60, endMinute: 15 * 60 }],
+        exceptions: [
+          {
+            date: DATE,
+            type: 'WORKING_HOURS',
+            startMinute: 14 * 60,
+            endMinute: 15 * 60,
+          },
+        ],
       }),
       [DATE],
       options,
     );
     expect(iso(slots)).toEqual(['12:00']);
+  });
+
+  it('skips slots that overlap a closed interval and keeps the grid', () => {
+    const slots = computeSlots(
+      schedule({
+        workingHours: [tuesday(9 * 60, 13 * 60)],
+        exceptions: [
+          {
+            date: DATE,
+            type: 'CLOSED',
+            startMinute: 10 * 60 + 15,
+            endMinute: 11 * 60,
+          },
+        ],
+      }),
+      [DATE],
+      options,
+    );
+    // Закрито 10:15-11:00: 09:30 і 10:00 його зачіпають, 11:00 уже ні.
+    // Слоти після закриття лишаються на сітці від 09:00, а не від 11:00.
+    expect(iso(slots)).toEqual(['07:00', '09:00', '09:30', '10:00']);
+  });
+
+  it('closes the whole day even when it has other working hours', () => {
+    const slots = computeSlots(
+      schedule({
+        workingHours: [tuesday(9 * 60, 11 * 60)],
+        exceptions: [
+          {
+            date: DATE,
+            type: 'WORKING_HOURS',
+            startMinute: 14 * 60,
+            endMinute: 16 * 60,
+          },
+          { date: DATE, type: 'CLOSED', startMinute: null, endMinute: null },
+        ],
+      }),
+      [DATE],
+      options,
+    );
+    expect(slots).toEqual([]);
+  });
+
+  it('applies a closed interval on top of other working hours', () => {
+    const slots = computeSlots(
+      schedule({
+        workingHours: [tuesday(9 * 60, 11 * 60)],
+        exceptions: [
+          {
+            date: DATE,
+            type: 'WORKING_HOURS',
+            startMinute: 14 * 60,
+            endMinute: 17 * 60,
+          },
+          {
+            date: DATE,
+            type: 'CLOSED',
+            startMinute: 15 * 60,
+            endMinute: 16 * 60,
+          },
+        ],
+      }),
+      [DATE],
+      options,
+    );
+    // Працює 14:00-17:00, закрито 15:00-16:00: лишаються 14:00 і 16:00.
+    expect(iso(slots)).toEqual(['12:00', '14:00']);
+  });
+
+  it('ignores closures on other dates', () => {
+    const slots = computeSlots(
+      schedule({
+        workingHours: [tuesday(9 * 60, 11 * 60)],
+        exceptions: [
+          {
+            date: '2026-12-02',
+            type: 'CLOSED',
+            startMinute: null,
+            endMinute: null,
+          },
+        ],
+      }),
+      [DATE],
+      options,
+    );
+    expect(iso(slots)).toEqual(['07:00', '07:30', '08:00']);
   });
 
   it('respects the earliest and latest allowed start', () => {

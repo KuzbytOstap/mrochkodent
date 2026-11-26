@@ -1,11 +1,15 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { withDoctorLock } from '../common/doctor-lock.js';
 import {
+  addDays,
   dateColumnToString,
   dateStringToColumn,
+  kyivToUtc,
   minutesToTime,
   timeToMinutes,
 } from '../common/kyiv-time.js';
@@ -13,11 +17,16 @@ import {
   isForeignKeyViolation,
   isRecordNotFound,
 } from '../common/prisma-errors.js';
+import {
+  AppointmentStatus,
+  ScheduleExceptionType,
+} from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   CreateDoctorDto,
   CreateScheduleExceptionDto,
   DoctorDto,
+  ScheduleConflictDto,
   ScheduleExceptionDto,
   UpdateDoctorDto,
   WorkingHoursDto,
@@ -44,6 +53,7 @@ function toDoctorDto({ services, ...doctor }: DoctorRow): DoctorDto {
 function toExceptionDto(row: {
   id: string;
   date: Date;
+  type: ScheduleExceptionType;
   startMinute: number | null;
   endMinute: number | null;
   note: string | null;
@@ -51,6 +61,7 @@ function toExceptionDto(row: {
   return {
     id: row.id,
     date: dateColumnToString(row.date),
+    type: row.type,
     startTime: row.startMinute === null ? null : minutesToTime(row.startMinute),
     endTime: row.endMinute === null ? null : minutesToTime(row.endMinute),
     note: row.note,
@@ -197,6 +208,12 @@ export class DoctorsService {
     return rows.map(toExceptionDto);
   }
 
+  /**
+   * Додає виняток. Закриття (CLOSED) не зберігається, якщо перетинається з
+   * підтвердженим записом або чинною заявкою: 409 зі списком цих записів.
+   * Наявні записи не змінюються. Інші робочі години (WORKING_HOURS) записи не
+   * перевіряють, як і раніше.
+   */
   async addException(
     id: string,
     dto: CreateScheduleExceptionDto,
@@ -211,14 +228,77 @@ export class DoctorsService {
       dto.startTime !== undefined && dto.endTime !== undefined
         ? toMinuteRange(dto.startTime, dto.endTime)
         : { startMinute: null, endMinute: null };
+    // Без типу як до його появи: без часу вихідний, із часом інші години.
+    const type =
+      dto.type ??
+      (range.startMinute === null
+        ? ScheduleExceptionType.CLOSED
+        : ScheduleExceptionType.WORKING_HOURS);
+    if (
+      type === ScheduleExceptionType.WORKING_HOURS &&
+      range.startMinute === null
+    ) {
+      throw new BadRequestException(
+        'WORKING_HOURS requires startTime and endTime',
+      );
+    }
+    const data = {
+      doctorId: id,
+      date: dateStringToColumn(dto.date),
+      type,
+      note: dto.note,
+      ...range,
+    };
 
-    const row = await this.prisma.scheduleException.create({
-      data: {
-        doctorId: id,
-        date: dateStringToColumn(dto.date),
-        note: dto.note,
-        ...range,
-      },
+    if (type === ScheduleExceptionType.WORKING_HOURS) {
+      return toExceptionDto(
+        await this.prisma.scheduleException.create({ data }),
+      );
+    }
+
+    const from = kyivToUtc(dto.date, range.startMinute ?? 0);
+    const to =
+      range.endMinute === null
+        ? kyivToUtc(addDays(dto.date, 1), 0)
+        : kyivToUtc(dto.date, range.endMinute);
+    // Під тим самим блокуванням, що й створення запису: між перевіркою і
+    // збереженням ніхто не займе закритий час.
+    const row = await withDoctorLock(this.prisma, id, async (tx) => {
+      const conflicts = await tx.appointment.findMany({
+        where: {
+          doctorId: id,
+          startsAt: { lt: to },
+          endsAt: { gt: from },
+          // Як у розрахунку доступності: прострочена заявка вже не тримає час.
+          OR: [
+            { status: AppointmentStatus.CONFIRMED },
+            { status: AppointmentStatus.PENDING, expiresAt: { gt: new Date() } },
+          ],
+        },
+        orderBy: { startsAt: 'asc' },
+        select: {
+          id: true,
+          status: true,
+          startsAt: true,
+          endsAt: true,
+          patientFirstName: true,
+          patientLastName: true,
+          service: { select: { name: true } },
+        },
+      });
+      if (conflicts.length > 0) {
+        throw new ConflictException({
+          statusCode: 409,
+          message: 'Closure overlaps existing appointments',
+          conflicts: conflicts.map(
+            ({ service, ...rest }): ScheduleConflictDto => ({
+              ...rest,
+              serviceName: service.name,
+            }),
+          ),
+        });
+      }
+      return tx.scheduleException.create({ data });
     });
     return toExceptionDto(row);
   }

@@ -1,4 +1,5 @@
 import { isoWeekday, kyivToUtc } from '../common/kyiv-time.js';
+import type { ScheduleExceptionType } from '../generated/prisma/enums.js';
 
 const MINUTE_MS = 60_000;
 
@@ -9,9 +10,13 @@ export interface WorkingWindow {
 
 export interface DoctorSchedule {
   workingHours: (WorkingWindow & { weekday: number })[];
-  /** Винятки з датою YYYY-MM-DD. Порожній час означає вихідний. */
+  /**
+   * Винятки з датою YYYY-MM-DD. WORKING_HOURS задає інші робочі години дня,
+   * CLOSED закриває проміжок, а без часу весь день.
+   */
   exceptions: {
     date: string;
+    type: ScheduleExceptionType;
     startMinute: number | null;
     endMinute: number | null;
   }[];
@@ -28,21 +33,43 @@ export interface SlotOptions {
   notAfter: Date;
 }
 
-/** Робочі проміжки лікаря на дату: винятки повністю заміняють тижневий розклад. */
+/**
+ * Робочі проміжки лікаря на дату: винятки WORKING_HOURS повністю заміняють
+ * тижневий розклад, а закриття всього дня лишає день без роботи. Закриті
+ * проміжки тут не віднімаються, їх відкидає computeSlots, щоб сітка слотів
+ * лишалася тією самою.
+ */
 export function workingWindows(
   schedule: Pick<DoctorSchedule, 'workingHours' | 'exceptions'>,
   date: string,
 ): WorkingWindow[] {
   const exceptions = schedule.exceptions.filter((e) => e.date === date);
-  if (exceptions.length > 0) {
-    return exceptions.flatMap((e) =>
-      e.startMinute === null || e.endMinute === null
-        ? []
-        : [{ startMinute: e.startMinute, endMinute: e.endMinute }],
-    );
+  if (exceptions.some((e) => e.type === 'CLOSED' && e.startMinute === null)) {
+    return [];
   }
+  const hours = exceptions.flatMap((e) =>
+    e.type === 'WORKING_HOURS' && e.startMinute !== null && e.endMinute !== null
+      ? [{ startMinute: e.startMinute, endMinute: e.endMinute }]
+      : [],
+  );
+  if (hours.length > 0) return hours;
   const weekday = isoWeekday(date);
   return schedule.workingHours.filter((w) => w.weekday === weekday);
+}
+
+/** Закриті проміжки дня у хвилинах від київської півночі. */
+export function closedWindows(
+  schedule: Pick<DoctorSchedule, 'exceptions'>,
+  date: string,
+): WorkingWindow[] {
+  return schedule.exceptions.flatMap((e) =>
+    e.date === date &&
+    e.type === 'CLOSED' &&
+    e.startMinute !== null &&
+    e.endMinute !== null
+      ? [{ startMinute: e.startMinute, endMinute: e.endMinute }]
+      : [],
+  );
 }
 
 /** Початки вільних слотів лікаря на задані київські дати, за зростанням. */
@@ -59,12 +86,17 @@ export function computeSlots(
   const slots = new Set<number>();
 
   for (const date of dates) {
+    const closed = closedWindows(schedule, date);
     for (const window of workingWindows(schedule, date)) {
       for (
         let minute = window.startMinute;
         minute + durationMinutes <= window.endMinute;
         minute += stepMinutes
       ) {
+        const endMinute = minute + durationMinutes;
+        if (closed.some((c) => minute < c.endMinute && c.startMinute < endMinute)) {
+          continue;
+        }
         const start = kyivToUtc(date, minute).getTime();
         const end = start + durationMinutes * MINUTE_MS;
         if (start < notBefore.getTime() || start > notAfter.getTime()) continue;

@@ -7,6 +7,12 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AvailabilityService } from '../availability/availability.service.js';
+import { withDoctorLock } from '../common/doctor-lock.js';
+import {
+  dateStringToColumn,
+  kyivDateOf,
+  kyivToUtc,
+} from '../common/kyiv-time.js';
 import { normalizePhone } from '../common/phone.js';
 import {
   isForeignKeyViolation,
@@ -17,6 +23,7 @@ import {
   AppointmentSource,
   AppointmentStatus,
   ContactChannel,
+  ScheduleExceptionType,
 } from '../generated/prisma/enums.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -82,8 +89,10 @@ export class AppointmentsService {
 
     for (const doctorId of doctorIds) {
       try {
-        const created = await this.withDoctorLock(doctorId, (tx) =>
-          tx.appointment.create({
+        const created = await this.withDoctorLock(doctorId, async (tx) => {
+          // Закриття в розкладі могли додати вже після перевірки доступності.
+          if (await isClosed(tx, doctorId, startsAt, endsAt)) return null;
+          return tx.appointment.create({
             data: {
               ...patient,
               doctorId,
@@ -97,9 +106,9 @@ export class AppointmentsService {
               consentAt: now,
             },
             include: INCLUDE,
-          }),
-        );
-        return toPublicDto(created);
+          });
+        });
+        if (created) return toPublicDto(created);
       } catch (error) {
         // Хтось зайняв слот цього лікаря між перевіркою і вставкою.
         if (!isOverlapViolation(error)) throw error;
@@ -279,21 +288,12 @@ export class AppointmentsService {
     return appointment;
   }
 
-  /**
-   * Виконує зміну в транзакції, взявши блокування на лікаря. Обмеження
-   * appointments_no_overlap саме по собі гарантує відсутність перетинів, але
-   * одночасні записи одного лікаря без черги чекають одне на одного і
-   * PostgreSQL розриває їх як deadlock. Блокування ставить їх у чергу, і
-   * зайвий запит одразу отримує порушення обмеження.
-   */
+  /** Зміна під блокуванням лікаря, див. common/doctor-lock.ts. */
   private withDoctorLock<T>(
     doctorId: string,
     work: (tx: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${doctorId}, 0))`;
-      return work(tx);
-    });
+    return withDoctorLock(this.prisma, doctorId, work);
   }
 
   /** Обмежує кількість слотів, які один номер може тримати непідтвердженими. */
@@ -350,4 +350,33 @@ function toPublicDto(appointment: PublicAppointmentDto): PublicAppointmentDto {
   const { id, status, startsAt, endsAt, expiresAt, doctor, service } =
     appointment;
   return { id, status, startsAt, endsAt, expiresAt, doctor, service };
+}
+
+/**
+ * true, якщо проміжок [startsAt, endsAt) лікаря потрапляє в закриття розкладу
+ * (CLOSED). Викликається під блокуванням лікаря, тож закриття, додане після
+ * перевірки доступності, тут уже видно.
+ */
+async function isClosed(
+  tx: Prisma.TransactionClient,
+  doctorId: string,
+  startsAt: Date,
+  endsAt: Date,
+): Promise<boolean> {
+  const date = kyivDateOf(startsAt);
+  const closures = await tx.scheduleException.findMany({
+    where: {
+      doctorId,
+      date: dateStringToColumn(date),
+      type: ScheduleExceptionType.CLOSED,
+    },
+    select: { startMinute: true, endMinute: true },
+  });
+  return closures.some(
+    (c) =>
+      c.startMinute === null ||
+      c.endMinute === null ||
+      (kyivToUtc(date, c.startMinute) < endsAt &&
+        startsAt < kyivToUtc(date, c.endMinute)),
+  );
 }

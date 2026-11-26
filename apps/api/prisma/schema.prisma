@@ -94,17 +94,27 @@ model WorkingHours {
   @@map("working_hours")
 }
 
-/// Виняток на конкретну дату. Якщо на дату є хоча б один виняток, регулярний
-/// розклад цього дня не діє. Рядок без часу означає вихідний, рядок із часом
-/// задає робочий проміжок.
+/// Що робить виняток із розкладом дня.
+enum ScheduleExceptionType {
+  /// Інші робочі години цього дня. Рядки WORKING_HOURS на дату заміняють тижневий розклад.
+  WORKING_HOURS
+  /// Лікар не працює: увесь день (без часу) або проміжок. Діє поверх робочих годин дня.
+  CLOSED
+}
+
+/// Виняток на конкретну дату. WORKING_HOURS задає інші робочі години дня
+/// замість тижневих, CLOSED закриває весь день або проміжок у ньому.
+/// Обмеження schedule_exceptions_working_hours_have_time (SQL у міграції)
+/// вимагає час у рядків WORKING_HOURS.
 model ScheduleException {
-  id          String   @id @default(uuid(7)) @db.Uuid
-  doctorId    String   @map("doctor_id") @db.Uuid
-  date        DateTime @db.Date
-  startMinute Int?     @map("start_minute") @db.SmallInt
-  endMinute   Int?     @map("end_minute") @db.SmallInt
+  id          String                @id @default(uuid(7)) @db.Uuid
+  doctorId    String                @map("doctor_id") @db.Uuid
+  date        DateTime              @db.Date
+  type        ScheduleExceptionType @default(WORKING_HOURS)
+  startMinute Int?                  @map("start_minute") @db.SmallInt
+  endMinute   Int?                  @map("end_minute") @db.SmallInt
   note        String?
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
 
   doctor Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
 

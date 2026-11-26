@@ -506,6 +506,107 @@ describe('booking on a real PostgreSQL', () => {
       await admin(http().post(`/admin/doctors/${doctorId}/schedule-exceptions`))
         .send({ date: DAY, startTime: '15:00' })
         .expect(400);
+      await admin(http().post(`/admin/doctors/${doctorId}/schedule-exceptions`))
+        .send({ date: DAY, type: 'WORKING_HOURS' })
+        .expect(400);
+      expect(dayOff.body).toMatchObject({ type: 'CLOSED', startTime: null });
+    });
+
+    describe('schedule closures', () => {
+      const exceptionsUrl = () =>
+        `/admin/doctors/${doctorA}/schedule-exceptions`;
+      const close = (patch: Record<string, unknown> = {}) =>
+        admin(http().post(exceptionsUrl())).send({
+          date: DAY,
+          type: 'CLOSED',
+          ...patch,
+        });
+
+      it('hides closed slots and brings them back after removal', async () => {
+        const closed = await close({
+          startTime: '12:00',
+          endTime: '14:00',
+          note: 'Нарада',
+        }).expect(201);
+        expect(closed.body).toMatchObject({
+          type: 'CLOSED',
+          startTime: '12:00',
+          endTime: '14:00',
+          note: 'Нарада',
+        });
+
+        const slots = await slotStarts(doctorA);
+        // Прийом триває годину: 11:30 зачіпає 12:00, 14:00 уже ні.
+        expect(slots).toContain(at(11));
+        expect(slots).not.toContain(at(11, 30));
+        expect(slots).not.toContain(at(12));
+        expect(slots).not.toContain(at(13, 30));
+        expect(slots).toContain(at(14));
+        await book({ startsAt: at(12) }).expect(409);
+
+        await admin(
+          http().delete(
+            `${exceptionsUrl()}/${(closed.body as { id: string }).id}`,
+          ),
+        ).expect(204);
+        expect(await slotStarts(doctorA)).toContain(at(12));
+        await book({ startsAt: at(12) }).expect(201);
+      });
+
+      it('refuses a closure over a confirmed visit or an active request and keeps them', async () => {
+        const { consent: _consent, ...staff } = booking({ startsAt: at(10) });
+        await admin(http().post('/admin/appointments'))
+          .send(staff)
+          .expect(201);
+        await book({ startsAt: at(15) }).expect(201);
+
+        const dayRes = await close().expect(409);
+        const body = dayRes.body as {
+          message: string;
+          conflicts: { status: string; startsAt: string; serviceName: string }[];
+        };
+        expect(body.message).toBe('Closure overlaps existing appointments');
+        expect(body.conflicts.map((c) => [c.status, c.startsAt])).toEqual([
+          ['CONFIRMED', at(10)],
+          ['PENDING', at(15)],
+        ]);
+        expect(body.conflicts[0].serviceName).toBe('Консультація');
+
+        await close({ startTime: '10:30', endTime: '11:00' }).expect(409);
+        await close({ startTime: '14:30', endTime: '15:30' }).expect(409);
+        // Впритул до прийому закривати можна.
+        await close({ startTime: '11:00', endTime: '12:00' }).expect(201);
+
+        expect(
+          await prisma.scheduleException.count({ where: { doctorId: doctorA } }),
+        ).toBe(1);
+        const kept = await prisma.appointment.findMany({
+          where: { doctorId: doctorA },
+          orderBy: { startsAt: 'asc' },
+          select: { status: true, startsAt: true },
+        });
+        expect(kept.map((a) => [a.status, a.startsAt.toISOString()])).toEqual([
+          ['CONFIRMED', at(10)],
+          ['PENDING', at(15)],
+        ]);
+      });
+
+      it('ignores rejected and overdue requests when closing', async () => {
+        const rejected = (
+          (await book({ startsAt: at(10) }).expect(201)).body as { id: string }
+        ).id;
+        await admin(
+          http().post(`/admin/appointments/${rejected}/reject`),
+        ).expect(200);
+        await book({ startsAt: at(16) }).expect(201);
+        await prisma.appointment.updateMany({
+          where: { doctorId: doctorA, startsAt: new Date(at(16)) },
+          data: { expiresAt: new Date(Date.now() - 1000) },
+        });
+
+        await close().expect(201);
+        expect(await slotStarts(doctorA)).toEqual([]);
+      });
     });
   });
 

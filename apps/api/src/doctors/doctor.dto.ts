@@ -5,6 +5,7 @@ import {
   ArrayUnique,
   IsArray,
   IsBoolean,
+  IsEnum,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -16,6 +17,10 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { IsCalendarDate, IsTimeOfDay, Trim } from '../common/validators.js';
+import {
+  AppointmentStatus,
+  ScheduleExceptionType,
+} from '../generated/prisma/enums.js';
 
 export class DoctorDto {
   @ApiProperty({ format: 'uuid' })
@@ -126,6 +131,14 @@ export class ScheduleExceptionDto {
   @ApiProperty({ example: '2026-12-25' })
   date: string;
 
+  @ApiProperty({
+    enum: ScheduleExceptionType,
+    enumName: 'ScheduleExceptionType',
+    description:
+      'WORKING_HOURS: інші робочі години дня замість тижневих. CLOSED: лікар не працює весь день (без часу) або в проміжку.',
+  })
+  type: ScheduleExceptionType;
+
   @ApiProperty({ type: String, nullable: true, example: '10:00' })
   startTime: string | null;
 
@@ -142,8 +155,19 @@ export class CreateScheduleExceptionDto {
   date: string;
 
   @ApiPropertyOptional({
+    enum: ScheduleExceptionType,
+    enumName: 'ScheduleExceptionType',
+    description:
+      'Без типу: без часу це закриття всього дня (CLOSED), із часом це інші робочі години (WORKING_HOURS). CLOSED не зберігається, якщо перетинається з підтвердженим записом чи чинною заявкою.',
+  })
+  @IsOptional()
+  @IsEnum(ScheduleExceptionType)
+  type?: ScheduleExceptionType;
+
+  @ApiPropertyOptional({
     example: '10:00',
-    description: 'Без startTime і endTime день вважається вихідним',
+    description:
+      'Київський час. Без startTime і endTime виняток стосується всього дня.',
   })
   @IsOptional()
   @IsTimeOfDay()
@@ -160,6 +184,42 @@ export class CreateScheduleExceptionDto {
   @IsString()
   @MaxLength(300)
   note?: string;
+}
+
+/** Запис, через який закриття не можна зберегти. */
+export class ScheduleConflictDto {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+
+  @ApiProperty({ enum: AppointmentStatus, enumName: 'AppointmentStatus' })
+  status: AppointmentStatus;
+
+  @ApiProperty({ format: 'date-time' })
+  startsAt: Date;
+
+  @ApiProperty({ format: 'date-time' })
+  endsAt: Date;
+
+  @ApiProperty()
+  patientFirstName: string;
+
+  @ApiProperty()
+  patientLastName: string;
+
+  @ApiProperty()
+  serviceName: string;
+}
+
+/** Тіло 409 на закриття, що перетинається з записами. */
+export class ScheduleConflictResponseDto {
+  @ApiProperty({ example: 409 })
+  statusCode: number;
+
+  @ApiProperty({ example: 'Closure overlaps existing appointments' })
+  message: string;
+
+  @ApiProperty({ type: [ScheduleConflictDto] })
+  conflicts: ScheduleConflictDto[];
 }
 
 export class ListScheduleExceptionsQuery {

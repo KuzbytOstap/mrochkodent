@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiConflictResponse,
   ApiCreatedResponse,
   ApiNoContentResponse,
   ApiOkResponse,
@@ -27,6 +28,7 @@ import {
   DoctorDto,
   ListDoctorsQuery,
   ListScheduleExceptionsQuery,
+  ScheduleConflictResponseDto,
   ScheduleExceptionDto,
   SetDoctorServicesDto,
   SetWorkingHoursDto,
@@ -125,9 +127,14 @@ export class AdminDoctorsController {
   @ApiOperation({
     summary: 'Додати виняток у розклад',
     description:
-      'Винятки на дату повністю заміняють тижневий розклад цього дня. Без часу це вихідний, із часом це робочий проміжок.',
+      'WORKING_HOURS задає інші робочі години дня замість тижневих. CLOSED закриває весь день (без часу) або проміжок; закриття перетинатися з підтвердженими записами й чинними заявками не може. Без type: без часу це CLOSED на весь день, із часом WORKING_HOURS.',
   })
   @ApiCreatedResponse({ type: ScheduleExceptionDto })
+  @ApiConflictResponse({
+    type: ScheduleConflictResponseDto,
+    description:
+      'Закриття перетинається з підтвердженим записом чи чинною заявкою; нічого не збережено',
+  })
   addException(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CreateScheduleExceptionDto,

@@ -37,7 +37,7 @@ pnpm --filter api prisma:migrate             # після зміни prisma/sche
 - API не підключається до БД під час старту. Так він запускається без бази, а `/health` відповідає 503. Не додавай `$connect()` у `onModuleInit`.
 - Версія TypeScript 6.0: TypeScript 7 ще не підтримують typescript-eslint і `@nestjs/swagger`.
 - Час зберігаємо в UTC, показуємо в `Europe/Kyiv`. Перетворення зібрані в `apps/api/src/common/kyiv-time.ts`.
-- Перетини прийомів забороняє обмеження `appointments_no_overlap` у БД, написане SQL-кодом у міграції (Prisma schema його не бачить). Кожен запис, що створює прийом або змінює його статус, іде через `withDoctorLock` в `AppointmentsService`, інакше одночасні запити закінчуються deadlock.
+- Перетини прийомів забороняє обмеження `appointments_no_overlap` у БД, написане SQL-кодом у міграції (Prisma schema його не бачить). Кожен запис, що створює прийом, змінює його статус або закриває час у розкладі, іде через `withDoctorLock` (`src/common/doctor-lock.ts`), інакше одночасні запити закінчуються deadlock або закриття розминається із записом.
 - `prisma migrate dev` у Prisma 7 не генерує клієнт: після зміни схеми запусти `pnpm --filter api prisma:generate`.
 - `/admin/*` тимчасово захищені ключем `ADMIN_API_KEY` (`AdminKeyGuard`) до задачі авторизації.
 - Браузер не звертається до API напряму: `apps/web` ходить до нього зі свого сервера через `src/lib/api.ts` (серверні компоненти, route handlers, server functions). Типи контракту описані вручну в `src/lib/booking-types.ts`, звіряй їх зі Swagger.
