@@ -3,16 +3,17 @@ import { ADMIN_LOGOUT_PATH } from "@/lib/admin-session";
 import { CALENDAR_PATH } from "./calendar-params";
 import { LinkPending } from "./link-pending";
 
-export type AdminSection = "requests" | "calendar";
+export type AdminSection = "requests" | "calendar" | "schedule";
 
 const SECTIONS: { id: AdminSection; label: string; href: string }[] = [
   { id: "requests", label: "Заявки", href: "/admin" },
   { id: "calendar", label: "Календар", href: CALENDAR_PATH },
+  { id: "schedule", label: "Графік", href: "/admin/schedule" },
 ];
 
 /**
  * Шапка розділів адмінки: заголовок, створення запису, вихід і перемикач між
- * списком заявок і календарем. Статична: не залежить ні від сесії, ні від
+ * заявками, календарем і графіком. Статична: не залежить ні від сесії, ні від
  * адреси, тож входить у пререндерену оболонку сторінки.
  */
 export function AdminHeader({

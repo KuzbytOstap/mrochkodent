@@ -3,23 +3,31 @@
 import { refresh, revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import {
+  closeDoctorSchedule,
   confirmAdminAppointment,
   createStaffAppointment,
   getAdminAppointment,
   rejectAdminAppointment,
+  removeDoctorScheduleException,
 } from "@/lib/admin-api";
 import { CALENDAR_PATH } from "@/components/admin/calendar-params";
 import { ADMIN_PATH, hasAdminSession } from "@/lib/admin-session";
 import {
   REASON_MAX_LENGTH,
+  SCHEDULE_NOTE_MAX_LENGTH,
   type AdminAppointment,
   type AppointmentStatus,
   type DecisionResult,
+  type ScheduleClosureRequest,
+  type ScheduleClosureResult,
+  type ScheduleConflict,
+  type ScheduleRemovalResult,
   type StaffBookingRequest,
   type StaffBookingResult,
 } from "@/lib/admin-types";
 import { ApiError } from "@/lib/api";
 import { fieldErrorsFromApi, normalizePhone } from "@/lib/booking-validation";
+import { isDateKey } from "@/lib/kyiv-time";
 
 // Server function можна викликати прямим POST з будь-якими аргументами, тому
 // кожна дія сама перевіряє сесію і те, що їй передали. Типи параметрів тут
@@ -127,6 +135,111 @@ function parseStaffBooking(input: unknown): StaffBookingRequest | null {
     lastName: lastName.trim(),
     phone: normalizePhone(phone) ?? phone.trim(),
   };
+}
+
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Закриває весь день або проміжок у розкладі лікаря. Перетин із записами
+ * перевіряє API: тоді нічого не зберігається, а у відповідь приходить список
+ * цих записів.
+ */
+export async function closeSchedule(
+  request: ScheduleClosureRequest,
+): Promise<ScheduleClosureResult> {
+  if (!(await hasAdminSession())) return { ok: false, kind: "unauthorized" };
+  const body = parseClosure(request);
+  if (!body) return { ok: false, kind: "invalid" };
+
+  try {
+    const exception = await closeDoctorSchedule(body);
+    refresh();
+    return { ok: true, exception };
+  } catch (error) {
+    unstable_rethrow(error);
+    if (!(error instanceof ApiError)) {
+      console.error("Admin API is unavailable", error);
+      return { ok: false, kind: "unavailable" };
+    }
+    switch (error.status) {
+      case 409:
+        return { ok: false, kind: "conflict", conflicts: conflictsOf(error) };
+      case 404:
+        return { ok: false, kind: "notFound" };
+      case 400:
+        return { ok: false, kind: "invalid" };
+      default:
+        console.error("Admin API failed", error.status, error.detail);
+        return { ok: false, kind: "unavailable" };
+    }
+  }
+}
+
+/** Видаляє виняток із розкладу лікаря. */
+export async function removeScheduleException(
+  doctorId: string,
+  exceptionId: string,
+): Promise<ScheduleRemovalResult> {
+  if (!(await hasAdminSession())) return { ok: false, kind: "unauthorized" };
+  if (!isUuid(doctorId) || !isUuid(exceptionId)) {
+    return { ok: false, kind: "notFound" };
+  }
+  try {
+    await removeDoctorScheduleException(doctorId, exceptionId);
+    refresh();
+    return { ok: true };
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof ApiError && error.status === 404) {
+      // Уже видалили, наприклад в іншій вкладці: список однаково застарів.
+      refresh();
+      return { ok: false, kind: "notFound" };
+    }
+    console.error("Admin API failed to remove a schedule exception", error);
+    return { ok: false, kind: "unavailable" };
+  }
+}
+
+/** Лише відомі поля потрібного вигляду. Решту правил перевіряє API. */
+function parseClosure(input: unknown): ScheduleClosureRequest | null {
+  if (typeof input !== "object" || input === null) return null;
+  const { doctorId, date, startTime, endTime, note } = input as Record<
+    string,
+    unknown
+  >;
+  if (!isUuid(doctorId) || typeof date !== "string" || !isDateKey(date)) {
+    return null;
+  }
+  const hasTime = startTime !== undefined || endTime !== undefined;
+  if (
+    hasTime &&
+    !(
+      typeof startTime === "string" &&
+      typeof endTime === "string" &&
+      TIME.test(startTime) &&
+      TIME.test(endTime)
+    )
+  ) {
+    return null;
+  }
+  if (note !== undefined && typeof note !== "string") return null;
+  const trimmed = note?.trim() || undefined;
+  if (trimmed && trimmed.length > SCHEDULE_NOTE_MAX_LENGTH) return null;
+  return {
+    doctorId,
+    date,
+    ...(hasTime && {
+      startTime: startTime as string,
+      endTime: endTime as string,
+    }),
+    note: trimmed,
+  };
+}
+
+/** Записи з тіла 409. Без них інтерфейс однаково покаже, що є конфлікт. */
+function conflictsOf(error: ApiError): ScheduleConflict[] {
+  const conflicts = (error.body as { conflicts?: unknown } | null)?.conflicts;
+  return Array.isArray(conflicts) ? (conflicts as ScheduleConflict[]) : [];
 }
 
 async function decide(

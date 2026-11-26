@@ -95,6 +95,68 @@ export interface CalendarAppointments {
   truncated: boolean;
 }
 
+/**
+ * Виняток у розкладі лікаря (ScheduleExceptionDto). Дата й час київські:
+ * так їх зберігає і віддає API, перетворювати не треба.
+ */
+export interface ScheduleException {
+  id: string;
+  /** YYYY-MM-DD за Києвом. */
+  date: string;
+  /** CLOSED: лікар не працює; WORKING_HOURS: інші робочі години дня. */
+  type: "CLOSED" | "WORKING_HOURS";
+  /** "HH:MM" або null, якщо виняток на весь день. */
+  startTime: string | null;
+  endTime: string | null;
+  note: string | null;
+}
+
+/** Виняток разом із лікарем, для спільного списку графіка. */
+export interface DoctorScheduleException extends ScheduleException {
+  doctor: { id: string; firstName: string; lastName: string };
+}
+
+/** Запис, через який закриття не збереглося (ScheduleConflictDto). */
+export interface ScheduleConflict {
+  id: string;
+  status: AppointmentStatus;
+  startsAt: string;
+  endsAt: string;
+  patientFirstName: string;
+  patientLastName: string;
+  serviceName: string;
+}
+
+/** Закриття часу лікаря: весь день, якщо без startTime і endTime. */
+export interface ScheduleClosureRequest {
+  doctorId: string;
+  date: string;
+  startTime?: string;
+  endTime?: string;
+  note?: string;
+}
+
+/** Найбільша довжина примітки до винятку, яку приймає API. */
+export const SCHEDULE_NOTE_MAX_LENGTH = 300;
+
+/**
+ * Результат закриття. conflict: перетин із записами, нічого не збережено;
+ * invalid: API відхилив дані (наприклад, кінець раніше початку); notFound:
+ * лікаря вже немає; unauthorized і unavailable як у рішеннях щодо заявок.
+ */
+export type ScheduleClosureResult =
+  | { ok: true; exception: ScheduleException }
+  | { ok: false; kind: "conflict"; conflicts: ScheduleConflict[] }
+  | {
+      ok: false;
+      kind: "invalid" | "notFound" | "unauthorized" | "unavailable";
+    };
+
+/** Результат видалення винятку. notFound: його вже видалили. */
+export type ScheduleRemovalResult =
+  | { ok: true }
+  | { ok: false; kind: "notFound" | "unauthorized" | "unavailable" };
+
 /** Поля пацієнта, які працівник вводить у ручному записі. */
 export type StaffBookingField = "lastName" | "firstName" | "phone";
 

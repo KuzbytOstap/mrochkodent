@@ -6,6 +6,9 @@ import type {
   AdminAppointmentList,
   AdminFilter,
   CalendarAppointments,
+  DoctorScheduleException,
+  ScheduleClosureRequest,
+  ScheduleException,
   StaffBookingRequest,
 } from "./admin-types";
 import { api, ApiError } from "./api";
@@ -27,7 +30,7 @@ const HEADER_SAFE = /^[\x20-\x7e]+$/;
  */
 async function adminApi<T>(
   path: string,
-  init: { method?: "GET" | "POST"; body?: unknown } = {},
+  init: { method?: "GET" | "POST" | "DELETE"; body?: unknown } = {},
 ): Promise<T> {
   await requireAdminSession();
 
@@ -141,6 +144,73 @@ export async function createStaffAppointment(
       contactChannel: "PHONE_CALL",
     },
   });
+}
+
+/**
+ * Винятки в розкладі лікарів, починаючи з дати from (YYYY-MM-DD за Києвом),
+ * одним списком за датою і часом. API віддає їх окремо для кожного лікаря,
+ * тому запити йдуть паралельно.
+ */
+export async function listScheduleExceptions(
+  doctors: { id: string; firstName: string; lastName: string }[],
+  from: string,
+): Promise<DoctorScheduleException[]> {
+  const query = new URLSearchParams({ from });
+  const lists = await Promise.all(
+    doctors.map(async ({ id, firstName, lastName }) =>
+      (
+        await adminApi<ScheduleException[]>(
+          `${doctorPath(id)}/schedule-exceptions?${query}`,
+        )
+      ).map((item) => ({ ...item, doctor: { id, firstName, lastName } })),
+    ),
+  );
+  return lists
+    .flat()
+    .sort(
+      (a, b) =>
+        a.date.localeCompare(b.date) ||
+        (a.startTime ?? "").localeCompare(b.startTime ?? "") ||
+        a.doctor.lastName.localeCompare(b.doctor.lastName, "uk"),
+    );
+}
+
+/**
+ * Закриває весь день або проміжок у розкладі лікаря. Якщо закриття
+ * перетинається з підтвердженим записом чи чинною заявкою, API нічого не
+ * зберігає і відповідає 409 зі списком цих записів у тілі помилки.
+ */
+export async function closeDoctorSchedule(
+  request: ScheduleClosureRequest,
+): Promise<ScheduleException> {
+  return adminApi<ScheduleException>(
+    `${doctorPath(request.doctorId)}/schedule-exceptions`,
+    {
+      method: "POST",
+      body: {
+        date: request.date,
+        type: "CLOSED",
+        startTime: request.startTime,
+        endTime: request.endTime,
+        note: request.note,
+      },
+    },
+  );
+}
+
+/** Видаляє виняток. Вже видалений API позначає 404. */
+export async function removeDoctorScheduleException(
+  doctorId: string,
+  exceptionId: string,
+): Promise<void> {
+  await adminApi<void>(
+    `${doctorPath(doctorId)}/schedule-exceptions/${encodeURIComponent(exceptionId)}`,
+    { method: "DELETE" },
+  );
+}
+
+function doctorPath(id: string): string {
+  return `/admin/doctors/${encodeURIComponent(id)}`;
 }
 
 function appointmentPath(id: string): string {

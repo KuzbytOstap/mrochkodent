@@ -14,6 +14,8 @@ export class ApiError extends Error {
     readonly status: number,
     /** Поле message з тіла помилки NestJS: рядок або список рядків. */
     readonly detail: string | string[] | undefined,
+    /** Усе тіло помилки, якщо API додав до нього подробиці. */
+    readonly body: unknown = null,
   ) {
     super(`API responded with ${status}`);
   }
@@ -28,7 +30,7 @@ export class ApiError extends Error {
 export async function api<T>(
   path: string,
   init: {
-    method?: "GET" | "POST";
+    method?: "GET" | "POST" | "DELETE";
     body?: unknown;
     /** Додаткові заголовки запиту, наприклад Authorization. */
     headers?: Record<string, string>;
@@ -61,7 +63,9 @@ export async function api<T>(
     const payload = (await response.json().catch(() => null)) as {
       message?: string | string[];
     } | null;
-    throw new ApiError(response.status, payload?.message);
+    throw new ApiError(response.status, payload?.message, payload);
   }
+  // 204 No Content, наприклад після DELETE: тіла немає.
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
