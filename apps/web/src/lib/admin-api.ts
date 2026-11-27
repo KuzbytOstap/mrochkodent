@@ -126,6 +126,20 @@ export async function rejectAdminAppointment(
 }
 
 /**
+ * CONFIRMED -> CANCELLED: слот звільняється, запис лишається в історії.
+ * Повторне скасування API відхиляє з 409.
+ */
+export async function cancelAdminAppointment(
+  id: string,
+  reason?: string,
+): Promise<AdminAppointment> {
+  return adminApi<AdminAppointment>(`${appointmentPath(id)}/cancel`, {
+    method: "POST",
+    body: { reason },
+  });
+}
+
+/**
  * Запис від персоналу. API створює його одразу CONFIRMED і відповідає 409,
  * якщо в лікаря вже є прийом у цей час. Працівник вводить лише телефон, тому
  * спосіб зв'язку завжди дзвінок.

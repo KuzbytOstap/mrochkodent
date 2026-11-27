@@ -12,6 +12,7 @@ import {
   formatShortDateTimeRange,
   formatTimeRange,
 } from "@/lib/kyiv-time";
+import { CancelControls } from "./cancel-controls";
 import { DecisionControls } from "./decision-controls";
 
 const BADGE =
@@ -62,6 +63,15 @@ export function AppointmentCard({
   const whenId = `appointment-${appointment.id}-when`;
   const name = patientName(appointment);
   const pending = appointment.status === "PENDING";
+  // Скасувати можна лише підтверджений прийом, який ще не почався. Сторінка
+  // рендериться на кожен запит, тож «зараз» тут це момент запиту.
+  const cancellable =
+    appointment.status === "CONFIRMED" &&
+    new Date(appointment.startsAt) > new Date();
+  const when = formatShortDateTimeRange(
+    appointment.startsAt,
+    appointment.endsAt,
+  );
   const reasonLabel = REASON_LABELS[appointment.status];
 
   return (
@@ -207,7 +217,16 @@ export function AppointmentCard({
           <div className="mt-3">
             <DecisionControls
               appointmentId={appointment.id}
-              summary={`${name}, ${formatShortDateTimeRange(appointment.startsAt, appointment.endsAt)}`}
+              summary={`${name}, ${when}`}
+              describedBy={titleId}
+            />
+          </div>
+        )}
+        {cancellable && (
+          <div className="mt-3">
+            <CancelControls
+              appointmentId={appointment.id}
+              summary={`${name}, ${when}`}
               describedBy={titleId}
             />
           </div>

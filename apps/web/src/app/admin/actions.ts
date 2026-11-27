@@ -3,6 +3,7 @@
 import { refresh, revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import {
+  cancelAdminAppointment,
   closeDoctorSchedule,
   confirmAdminAppointment,
   createStaffAppointment,
@@ -59,15 +60,8 @@ export async function rejectAppointment(
 ): Promise<DecisionResult> {
   if (!(await hasAdminSession())) return { ok: false, kind: "unauthorized" };
   if (!isUuid(id)) return { ok: false, kind: "notFound" };
-
-  const given: unknown = reason;
-  if (given !== undefined && typeof given !== "string") {
-    return { ok: false, kind: "invalid" };
-  }
-  const trimmed = given?.trim() || undefined;
-  if (trimmed !== undefined && trimmed.length > REASON_MAX_LENGTH) {
-    return { ok: false, kind: "invalid" };
-  }
+  const trimmed = parseReason(reason);
+  if (trimmed === null) return { ok: false, kind: "invalid" };
   return decide(id, () => rejectAdminAppointment(id, trimmed));
 }
 
@@ -315,6 +309,31 @@ function parseClosure(input: unknown): ScheduleClosureRequest | null {
 function conflictsOf(error: ApiError): ScheduleConflict[] {
   const conflicts = (error.body as { conflicts?: unknown } | null)?.conflicts;
   return Array.isArray(conflicts) ? (conflicts as ScheduleConflict[]) : [];
+}
+
+/**
+ * Скасовує підтверджений прийом (CONFIRMED -> CANCELLED) з необов'язковою
+ * причиною. Запис лишається в історії, слот звільняється. Повторне
+ * скасування повертає alreadyDecided із поточним статусом.
+ */
+export async function cancelAppointment(
+  id: string,
+  reason?: string,
+): Promise<DecisionResult> {
+  if (!(await hasAdminSession())) return { ok: false, kind: "unauthorized" };
+  if (!isUuid(id)) return { ok: false, kind: "notFound" };
+  const trimmed = parseReason(reason);
+  if (trimmed === null) return { ok: false, kind: "invalid" };
+  return decide(id, () => cancelAdminAppointment(id, trimmed));
+}
+
+/** Причина: undefined, якщо порожня; null, якщо не рядок чи задовга. */
+function parseReason(reason: unknown): string | undefined | null {
+  if (reason !== undefined && typeof reason !== "string") return null;
+  const trimmed = reason?.trim() || undefined;
+  return trimmed !== undefined && trimmed.length > REASON_MAX_LENGTH
+    ? null
+    : trimmed;
 }
 
 async function decide(

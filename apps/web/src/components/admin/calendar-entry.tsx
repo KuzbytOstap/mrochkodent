@@ -3,6 +3,7 @@ import {
   type AdminAppointment,
 } from "@/lib/admin-types";
 import { formatShortDateTimeRange, formatTimeRange } from "@/lib/kyiv-time";
+import { CancelControls } from "./cancel-controls";
 import { DecisionControls } from "./decision-controls";
 
 // Статус розрізняє не лише колір: підтверджений запис має суцільну рамку зі
@@ -39,6 +40,9 @@ export function CalendarEntry({
     .filter(Boolean)
     .join(" ");
   const doctor = `${appointment.doctor.lastName} ${appointment.doctor.firstName}`;
+  // Скасувати можна лише підтверджений прийом, який ще не почався.
+  const cancellable =
+    status === "CONFIRMED" && new Date(appointment.startsAt) > new Date();
   const when = formatShortDateTimeRange(
     appointment.startsAt,
     appointment.endsAt,
@@ -87,6 +91,16 @@ export function CalendarEntry({
           </div>
         </dl>
       </div>
+
+      {cancellable && (
+        <div className={inWeek ? "mt-3" : "mt-3 sm:mt-0"}>
+          <CancelControls
+            appointmentId={appointment.id}
+            summary={`${name}, ${when}`}
+            describedBy={titleId}
+          />
+        </div>
+      )}
 
       {status === "PENDING" && (
         <div className={inWeek ? "mt-3" : "mt-3 sm:mt-0"}>
