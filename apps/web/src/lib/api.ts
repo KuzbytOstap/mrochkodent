@@ -30,7 +30,7 @@ export class ApiError extends Error {
 export async function api<T>(
   path: string,
   init: {
-    method?: "GET" | "POST" | "DELETE";
+    method?: "GET" | "POST" | "PUT" | "DELETE";
     body?: unknown;
     /** Додаткові заголовки запиту, наприклад Authorization. */
     headers?: Record<string, string>;

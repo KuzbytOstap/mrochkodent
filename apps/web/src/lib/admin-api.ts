@@ -10,6 +10,7 @@ import type {
   ScheduleClosureRequest,
   ScheduleException,
   StaffBookingRequest,
+  WorkingHours,
 } from "./admin-types";
 import { api, ApiError } from "./api";
 
@@ -30,7 +31,7 @@ const HEADER_SAFE = /^[\x20-\x7e]+$/;
  */
 async function adminApi<T>(
   path: string,
-  init: { method?: "GET" | "POST" | "DELETE"; body?: unknown } = {},
+  init: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown } = {},
 ): Promise<T> {
   await requireAdminSession();
 
@@ -207,6 +208,25 @@ export async function removeDoctorScheduleException(
     `${doctorPath(doctorId)}/schedule-exceptions/${encodeURIComponent(exceptionId)}`,
     { method: "DELETE" },
   );
+}
+
+/** Тижневий розклад лікаря, від понеділка, проміжки за часом. */
+export async function getWorkingHours(doctorId: string): Promise<WorkingHours[]> {
+  return adminApi<WorkingHours[]>(`${doctorPath(doctorId)}/working-hours`);
+}
+
+/**
+ * Заміняє весь тижневий розклад лікаря. Якщо записи після зміни опиняться
+ * поза робочими годинами, API нічого не зберігає і відповідає 409 зі списком.
+ */
+export async function setWorkingHours(
+  doctorId: string,
+  items: WorkingHours[],
+): Promise<WorkingHours[]> {
+  return adminApi<WorkingHours[]>(`${doctorPath(doctorId)}/working-hours`, {
+    method: "PUT",
+    body: { items },
+  });
 }
 
 function doctorPath(id: string): string {

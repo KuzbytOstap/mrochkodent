@@ -3,6 +3,7 @@
 import { useTransition } from "react";
 import { removeScheduleException } from "@/app/admin/actions";
 import type { ScheduleRemovalResult } from "@/lib/admin-types";
+import { formatTimeRange } from "@/lib/kyiv-time";
 import { useNotice } from "./notices";
 
 /** Скільки повідомлення про закінчену сесію видно до переходу на вхід. */
@@ -39,6 +40,22 @@ export function RemoveExceptionButton({
         return;
       }
       switch (result.kind) {
+        case "conflict": {
+          // Не збій: записи цього дня тримаються лише на цих годинах.
+          const visits = result.conflicts
+            .map(
+              (c) =>
+                `${formatTimeRange(c.startsAt, c.endsAt)} ${c.patientLastName} ${c.patientFirstName}`,
+            )
+            .join("; ");
+          showNotice(
+            "warning",
+            `Не видалено: без цих годин записи опиняться поза робочим часом${
+              visits ? ` (${visits})` : ""
+            }. Записи не змінено.`,
+          );
+          return;
+        }
         case "notFound":
           showNotice("warning", "Цей виняток уже видалили. Список оновлено.");
           return;

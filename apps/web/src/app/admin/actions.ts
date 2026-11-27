@@ -9,6 +9,7 @@ import {
   getAdminAppointment,
   rejectAdminAppointment,
   removeDoctorScheduleException,
+  setWorkingHours,
 } from "@/lib/admin-api";
 import { CALENDAR_PATH } from "@/components/admin/calendar-params";
 import { ADMIN_PATH, hasAdminSession } from "@/lib/admin-session";
@@ -24,6 +25,9 @@ import {
   type ScheduleRemovalResult,
   type StaffBookingRequest,
   type StaffBookingResult,
+  type WeeklyHoursResult,
+  type WorkingHours,
+  WEEKLY_HOURS_MAX_ITEMS,
 } from "@/lib/admin-types";
 import { ApiError } from "@/lib/api";
 import { fieldErrorsFromApi, normalizePhone } from "@/lib/booking-validation";
@@ -195,9 +199,80 @@ export async function removeScheduleException(
       refresh();
       return { ok: false, kind: "notFound" };
     }
+    if (error instanceof ApiError && error.status === 409) {
+      return { ok: false, kind: "conflict", conflicts: conflictsOf(error) };
+    }
     console.error("Admin API failed to remove a schedule exception", error);
     return { ok: false, kind: "unavailable" };
   }
+}
+
+// Кінець робочого дня може бути північчю: API приймає "24:00".
+const END_TIME = /^(([01]\d|2[0-3]):[0-5]\d|24:00)$/;
+
+/**
+ * Зберігає весь тижневий розклад лікаря. Якщо після зміни підтверджені
+ * записи чи чинні заявки опиняться поза робочими годинами, API нічого не
+ * зберігає, а у відповідь приходить список цих записів.
+ */
+export async function saveWeeklyHours(
+  doctorId: string,
+  items: WorkingHours[],
+): Promise<WeeklyHoursResult> {
+  if (!(await hasAdminSession())) return { ok: false, kind: "unauthorized" };
+  const parsed = parseWeeklyHours(items);
+  if (!isUuid(doctorId) || !parsed) return { ok: false, kind: "invalid" };
+
+  try {
+    const hours = await setWorkingHours(doctorId, parsed);
+    // Нові години змінюють вільний час у формах запису й календарі.
+    revalidatePath(CALENDAR_PATH);
+    refresh();
+    return { ok: true, hours };
+  } catch (error) {
+    unstable_rethrow(error);
+    if (!(error instanceof ApiError)) {
+      console.error("Admin API is unavailable", error);
+      return { ok: false, kind: "unavailable" };
+    }
+    switch (error.status) {
+      case 409:
+        return { ok: false, kind: "conflict", conflicts: conflictsOf(error) };
+      case 404:
+        return { ok: false, kind: "notFound" };
+      case 400:
+        return { ok: false, kind: "invalid" };
+      default:
+        console.error("Admin API failed", error.status, error.detail);
+        return { ok: false, kind: "unavailable" };
+    }
+  }
+}
+
+/** Лише відомі поля потрібного вигляду. Перетини проміжків перевіряє API. */
+function parseWeeklyHours(input: unknown): WorkingHours[] | null {
+  if (!Array.isArray(input) || input.length > WEEKLY_HOURS_MAX_ITEMS) {
+    return null;
+  }
+  const items: WorkingHours[] = [];
+  for (const item of input as unknown[]) {
+    if (typeof item !== "object" || item === null) return null;
+    const { weekday, startTime, endTime } = item as Record<string, unknown>;
+    if (
+      !Number.isInteger(weekday) ||
+      (weekday as number) < 1 ||
+      (weekday as number) > 7 ||
+      typeof startTime !== "string" ||
+      typeof endTime !== "string" ||
+      !TIME.test(startTime) ||
+      !END_TIME.test(endTime) ||
+      startTime >= endTime
+    ) {
+      return null;
+    }
+    items.push({ weekday: weekday as number, startTime, endTime });
+  }
+  return items;
 }
 
 /** Лише відомі поля потрібного вигляду. Решту правил перевіряє API. */

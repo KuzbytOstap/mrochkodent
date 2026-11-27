@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import {
   useId,
   useLayoutEffect,
@@ -11,19 +10,13 @@ import {
 import { closeSchedule } from "@/app/admin/actions";
 import { INPUT } from "@/components/booking/contact-fields";
 import {
-  APPOINTMENT_STATUS_LABELS,
   SCHEDULE_NOTE_MAX_LENGTH,
   type ScheduleClosureResult,
   type ScheduleConflict,
 } from "@/lib/admin-types";
-import {
-  formatDayTitle,
-  formatShortDate,
-  formatTimeRange,
-  kyivDateKey,
-} from "@/lib/kyiv-time";
-import { calendarHref } from "./calendar-params";
+import { formatDayTitle } from "@/lib/kyiv-time";
 import { useNotice } from "./notices";
+import { ScheduleConflicts } from "./schedule-conflicts";
 
 type Mode = "day" | "interval";
 
@@ -294,7 +287,14 @@ export function ScheduleClosureForm({
         </p>
       )}
 
-      {conflicts && <ConflictList conflicts={conflicts} date={date} />}
+      {conflicts && (
+        <div className="mt-4">
+          <ScheduleConflicts
+            title="Не збережено: на цей час уже є записи"
+            conflicts={conflicts}
+          />
+        </div>
+      )}
 
       <button
         type="submit"
@@ -304,60 +304,5 @@ export function ScheduleClosureForm({
         {isPending ? "Зберігаємо…" : "Закрити"}
       </button>
     </form>
-  );
-}
-
-/** Записи, через які закриття не збереглося. */
-function ConflictList({
-  conflicts,
-  date,
-}: {
-  conflicts: ScheduleConflict[];
-  date: string;
-}) {
-  return (
-    <div
-      role="alert"
-      className="mt-4 rounded-xl border border-amber/50 bg-amber-soft px-4 py-3 text-amber"
-    >
-      <p className="font-semibold">
-        Не збережено: на цей час уже є записи
-      </p>
-      <p className="mt-1 text-sm">
-        Наявні записи не змінено. Спершу перенесіть чи скасуйте їх або оберіть
-        інший час.
-      </p>
-      {conflicts.length > 0 && (
-        <ul className="mt-3 space-y-2 text-ink">
-          {conflicts.map((item) => (
-            <li
-              key={item.id}
-              className="rounded-lg bg-paper/80 px-3 py-2 wrap-anywhere"
-            >
-              <span className="font-semibold tabular-nums">
-                {formatShortDate(item.startsAt)},{" "}
-                {formatTimeRange(item.startsAt, item.endsAt)}
-              </span>
-              <span className="block">
-                {item.patientLastName} {item.patientFirstName},{" "}
-                {item.serviceName}
-              </span>
-              <span className="block text-sm text-ink-soft">
-                {APPOINTMENT_STATUS_LABELS[item.status]}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <Link
-        href={calendarHref(
-          "day",
-          conflicts[0] ? kyivDateKey(conflicts[0].startsAt) : date,
-        )}
-        className="mt-3 inline-flex min-h-11 touch-manipulation items-center font-medium text-spruce underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-spruce"
-      >
-        Відкрити цей день у календарі
-      </Link>
-    </div>
   );
 }

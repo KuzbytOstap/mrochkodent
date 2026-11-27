@@ -152,10 +152,39 @@ export type ScheduleClosureResult =
       kind: "invalid" | "notFound" | "unauthorized" | "unavailable";
     };
 
-/** Результат видалення винятку. notFound: його вже видалили. */
+/**
+ * Результат видалення винятку. notFound: його вже видалили; conflict: без
+ * цих робочих годин записи опиняться поза робочим часом, нічого не видалено.
+ */
 export type ScheduleRemovalResult =
   | { ok: true }
+  | { ok: false; kind: "conflict"; conflicts: ScheduleConflict[] }
   | { ok: false; kind: "notFound" | "unauthorized" | "unavailable" };
+
+/** Проміжок тижневого розкладу лікаря (WorkingHoursDto), київський час. */
+export interface WorkingHours {
+  /** 1 = понеділок, 7 = неділя. */
+  weekday: number;
+  /** "HH:MM"; кінець може бути "24:00". */
+  startTime: string;
+  endTime: string;
+}
+
+/** Найбільше проміжків на тиждень, яке приймає API. */
+export const WEEKLY_HOURS_MAX_ITEMS = 50;
+
+/**
+ * Результат збереження тижневого графіка. conflict: записи опиняться поза
+ * робочими годинами, нічого не збережено; invalid: API відхилив дані
+ * (наприклад, перетин проміжків).
+ */
+export type WeeklyHoursResult =
+  | { ok: true; hours: WorkingHours[] }
+  | { ok: false; kind: "conflict"; conflicts: ScheduleConflict[] }
+  | {
+      ok: false;
+      kind: "invalid" | "notFound" | "unauthorized" | "unavailable";
+    };
 
 /** Поля пацієнта, які працівник вводить у ручному записі. */
 export type StaffBookingField = "lastName" | "firstName" | "phone";

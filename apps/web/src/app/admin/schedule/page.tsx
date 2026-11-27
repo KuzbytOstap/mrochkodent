@@ -6,9 +6,13 @@ import { AdminHeader } from "@/components/admin/admin-header";
 import { NoticeBoard } from "@/components/admin/notices";
 import { RemoveExceptionButton } from "@/components/admin/remove-exception-button";
 import { ScheduleClosureForm } from "@/components/admin/schedule-closure-form";
-import { listScheduleExceptions } from "@/lib/admin-api";
+import { WeeklyHoursForm } from "@/components/admin/weekly-hours-form";
+import { getWorkingHours, listScheduleExceptions } from "@/lib/admin-api";
 import { requireAdminSession } from "@/lib/admin-session";
-import type { DoctorScheduleException } from "@/lib/admin-types";
+import type {
+  DoctorScheduleException,
+  WorkingHours,
+} from "@/lib/admin-types";
 import { api } from "@/lib/api";
 import type { Doctor } from "@/lib/booking-types";
 import { formatDayTitle, kyivDateKey } from "@/lib/kyiv-time";
@@ -19,8 +23,8 @@ export const metadata: Metadata = {
 };
 
 /**
- * Винятки в розкладі лікарів: закрити весь день чи проміжок і видалити
- * виняток. Тижневий розклад тут не редагується.
+ * Графік лікарів: тижневий розклад і винятки на конкретні дати (закрити
+ * весь день чи проміжок, видалити виняток).
  */
 export default function SchedulePage() {
   return (
@@ -46,9 +50,17 @@ async function Schedule() {
 
   let doctors: Doctor[];
   let exceptions: DoctorScheduleException[];
+  let hoursByDoctor: Record<string, WorkingHours[]>;
   try {
     doctors = await api<Doctor[]>("/doctors");
-    exceptions = await listScheduleExceptions(doctors, today);
+    const [list, hours] = await Promise.all([
+      listScheduleExceptions(doctors, today),
+      Promise.all(doctors.map((doctor) => getWorkingHours(doctor.id))),
+    ]);
+    exceptions = list;
+    hoursByDoctor = Object.fromEntries(
+      doctors.map((doctor, index) => [doctor.id, hours[index]]),
+    );
   } catch (error) {
     unstable_rethrow(error);
     console.error("Schedule is unavailable", error);
@@ -59,18 +71,22 @@ async function Schedule() {
     );
   }
 
+  const options = doctors.map((doctor) => ({
+    id: doctor.id,
+    name: [doctor.lastName, doctor.firstName, doctor.middleName]
+      .filter(Boolean)
+      .join(" "),
+  }));
+
   return (
-    <div className="grid gap-8 lg:grid-cols-[24rem_minmax(0,1fr)] lg:items-start lg:gap-10">
-      <ScheduleClosureForm
-        today={today}
-        doctors={doctors.map((doctor) => ({
-          id: doctor.id,
-          name: [doctor.lastName, doctor.firstName, doctor.middleName]
-            .filter(Boolean)
-            .join(" "),
-        }))}
-      />
-      <ExceptionList exceptions={exceptions} />
+    <div className="space-y-8 sm:space-y-10">
+      <div className="max-w-3xl">
+        <WeeklyHoursForm doctors={options} hoursByDoctor={hoursByDoctor} />
+      </div>
+      <div className="grid gap-8 lg:grid-cols-[24rem_minmax(0,1fr)] lg:items-start lg:gap-10">
+        <ScheduleClosureForm today={today} doctors={options} />
+        <ExceptionList exceptions={exceptions} />
+      </div>
     </div>
   );
 }
