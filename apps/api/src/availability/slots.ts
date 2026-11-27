@@ -1,4 +1,4 @@
-import { isoWeekday, kyivToUtc } from '../common/kyiv-time.js';
+import { isoWeekday, kyivDateOf, kyivToUtc } from '../common/kyiv-time.js';
 import type { ScheduleExceptionType } from '../generated/prisma/enums.js';
 
 const MINUTE_MS = 60_000;
@@ -107,4 +107,46 @@ export function computeSlots(
   }
 
   return [...slots].sort((a, b) => a - b).map((ms) => new Date(ms));
+}
+
+/**
+ * true, якщо прийом [startsAt, endsAt) цілком лежить у робочих годинах свого
+ * київського дня (з урахуванням винятків) і не зачіпає закритих проміжків.
+ * Сітку слотів не перевіряє: персонал може записати і на нестандартний час.
+ * Межі рахуються в UTC через kyivToUtc, тож переходи на літній і зимовий час
+ * не зсувають їх.
+ */
+export function fitsSchedule(
+  schedule: Pick<DoctorSchedule, 'workingHours' | 'exceptions'>,
+  startsAt: Date,
+  endsAt: Date,
+): boolean {
+  const date = kyivDateOf(startsAt);
+  const start = startsAt.getTime();
+  const end = endsAt.getTime();
+  const at = (minute: number) => kyivToUtc(date, minute).getTime();
+
+  // Суміжні проміжки (09:00-12:00 і 12:00-15:00) для прийому це один проміжок.
+  const windows = [...workingWindows(schedule, date)].sort(
+    (a, b) => a.startMinute - b.startMinute,
+  );
+  const merged: WorkingWindow[] = [];
+  for (const window of windows) {
+    const last = merged.at(-1);
+    if (last && window.startMinute <= last.endMinute) {
+      last.endMinute = Math.max(last.endMinute, window.endMinute);
+    } else {
+      merged.push({ ...window });
+    }
+  }
+
+  const inside = merged.some(
+    (w) => at(w.startMinute) <= start && end <= at(w.endMinute),
+  );
+  return (
+    inside &&
+    !closedWindows(schedule, date).some(
+      (c) => at(c.startMinute) < end && start < at(c.endMinute),
+    )
+  );
 }

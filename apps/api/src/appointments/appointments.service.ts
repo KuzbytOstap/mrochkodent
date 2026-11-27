@@ -8,11 +8,9 @@ import {
 } from '@nestjs/common';
 import { AvailabilityService } from '../availability/availability.service.js';
 import { withDoctorLock } from '../common/doctor-lock.js';
-import {
-  dateStringToColumn,
-  kyivDateOf,
-  kyivToUtc,
-} from '../common/kyiv-time.js';
+import { kyivDateOf } from '../common/kyiv-time.js';
+import { loadSchedule } from '../availability/doctor-schedule.js';
+import { fitsSchedule } from '../availability/slots.js';
 import { normalizePhone } from '../common/phone.js';
 import {
   isForeignKeyViolation,
@@ -23,7 +21,6 @@ import {
   AppointmentSource,
   AppointmentStatus,
   ContactChannel,
-  ScheduleExceptionType,
 } from '../generated/prisma/enums.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -90,8 +87,10 @@ export class AppointmentsService {
     for (const doctorId of doctorIds) {
       try {
         const created = await this.withDoctorLock(doctorId, async (tx) => {
-          // Закриття в розкладі могли додати вже після перевірки доступності.
-          if (await isClosed(tx, doctorId, startsAt, endsAt)) return null;
+          // Графік могли змінити вже після перевірки доступності.
+          if (!(await fitsCurrentSchedule(tx, doctorId, startsAt, endsAt))) {
+            return null;
+          }
           return tx.appointment.create({
             data: {
               ...patient,
@@ -118,8 +117,10 @@ export class AppointmentsService {
   }
 
   /**
-   * Запис, створений персоналом: одразу CONFIRMED. Сітка слотів і робочі
-   * години не перевіряються, діє лише заборона перетинів.
+   * Запис, створений персоналом: одразу CONFIRMED. Сітка слотів не
+   * перевіряється, але весь прийом має вміщатися в робочі години дня з
+   * урахуванням винятків і не зачіпати закриттів. Закритий, неробочий чи
+   * зайнятий час дає 409.
    */
   async createByStaff(dto: CreateStaffAppointmentDto): Promise<AppointmentDto> {
     const patient = toPatientFields(dto);
@@ -147,25 +148,34 @@ export class AppointmentsService {
       );
     }
 
+    const endsAt = new Date(
+      startsAt.getTime() + service.durationMinutes * MINUTE_MS,
+    );
+
     await this.expireOverdue(now);
     try {
-      return await this.withDoctorLock(dto.doctorId, (tx) =>
-        tx.appointment.create({
+      return await this.withDoctorLock(dto.doctorId, async (tx) => {
+        // Під блокуванням: закриття чи зміна годин не проскочать між
+        // перевіркою і вставкою.
+        if (!(await fitsCurrentSchedule(tx, dto.doctorId, startsAt, endsAt))) {
+          throw new ConflictException(
+            'This time is outside the working hours of the doctor or closed in the schedule',
+          );
+        }
+        return tx.appointment.create({
           data: {
             ...patient,
             doctorId: dto.doctorId,
             serviceId: service.id,
             startsAt,
-            endsAt: new Date(
-              startsAt.getTime() + service.durationMinutes * MINUTE_MS,
-            ),
+            endsAt,
             status: AppointmentStatus.CONFIRMED,
             source: AppointmentSource.STAFF,
             decidedAt: now,
           },
           include: INCLUDE,
-        }),
-      );
+        });
+      });
     } catch (error) {
       if (isOverlapViolation(error)) {
         throw new ConflictException(
@@ -353,30 +363,16 @@ function toPublicDto(appointment: PublicAppointmentDto): PublicAppointmentDto {
 }
 
 /**
- * true, якщо проміжок [startsAt, endsAt) лікаря потрапляє в закриття розкладу
- * (CLOSED). Викликається під блокуванням лікаря, тож закриття, додане після
- * перевірки доступності, тут уже видно.
+ * true, якщо прийом вміщається в актуальний графік лікаря. Викликається під
+ * блокуванням лікаря: закриття чи зміну годин, збережені після перевірки
+ * доступності, тут уже видно.
  */
-async function isClosed(
+async function fitsCurrentSchedule(
   tx: Prisma.TransactionClient,
   doctorId: string,
   startsAt: Date,
   endsAt: Date,
 ): Promise<boolean> {
-  const date = kyivDateOf(startsAt);
-  const closures = await tx.scheduleException.findMany({
-    where: {
-      doctorId,
-      date: dateStringToColumn(date),
-      type: ScheduleExceptionType.CLOSED,
-    },
-    select: { startMinute: true, endMinute: true },
-  });
-  return closures.some(
-    (c) =>
-      c.startMinute === null ||
-      c.endMinute === null ||
-      (kyivToUtc(date, c.startMinute) < endsAt &&
-        startsAt < kyivToUtc(date, c.endMinute)),
-  );
+  const rules = await loadSchedule(tx, doctorId, [kyivDateOf(startsAt)]);
+  return fitsSchedule(rules, startsAt, endsAt);
 }

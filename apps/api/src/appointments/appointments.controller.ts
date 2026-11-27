@@ -80,10 +80,13 @@ export class AdminAppointmentsController {
   @ApiOperation({
     summary: 'Створити запис від імені персоналу',
     description:
-      'Запис одразу CONFIRMED. Робочі години і сітка слотів не перевіряються, діє лише заборона перетинів.',
+      'Запис одразу CONFIRMED. Сітка слотів не перевіряється, але весь прийом має вміщатися в робочі години дня з урахуванням винятків і не зачіпати закриттів.',
   })
   @ApiCreatedResponse({ type: AppointmentDto })
-  @ApiConflictResponse({ description: 'У лікаря вже є прийом у цей час' })
+  @ApiConflictResponse({
+    description:
+      'Час зайнятий іншим прийомом, закритий у розкладі або поза робочими годинами',
+  })
   create(@Body() dto: CreateStaffAppointmentDto): Promise<AppointmentDto> {
     return this.appointments.createByStaff(dto);
   }

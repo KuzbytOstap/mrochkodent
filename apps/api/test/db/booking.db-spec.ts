@@ -608,6 +608,260 @@ describe('booking on a real PostgreSQL', () => {
         expect(await slotStarts(doctorA)).toEqual([]);
       });
     });
+
+    describe('schedule guard', () => {
+      const { consent: _consent, ...staffBase } = booking();
+      const staff = (startsAt: string, doctorId = doctorA) =>
+        admin(http().post('/admin/appointments')).send({
+          ...staffBase,
+          doctorId,
+          serviceId,
+          startsAt,
+          phone: `+38067${String(++phoneCounter).padStart(7, '0')}`,
+        });
+      const exceptionsUrl = (doctorId = doctorA) =>
+        `/admin/doctors/${doctorId}/schedule-exceptions`;
+      const weekly = (start: string, end: string) => ({
+        items: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
+          weekday,
+          startTime: start,
+          endTime: end,
+        })),
+      });
+      type Conflicts = { conflicts: { startsAt: string; status: string }[] };
+
+      it('accepts a staff visit only inside current working hours', async () => {
+        // Лікар працює 09:00-18:00, прийом триває годину.
+        await staff(at(8, 30)).expect(409);
+        await staff(at(17, 30)).expect(409);
+        await staff(at(19)).expect(409);
+        await staff(at(17)).expect(201);
+        // Не на сітці слотів, але в робочих годинах.
+        await staff(at(10, 10)).expect(201);
+        await staff(at(10, 40)).expect(409);
+      });
+
+      it('refuses a staff visit in a closed slot and keeps nothing', async () => {
+        await admin(http().post(exceptionsUrl()))
+          .send({ date: DAY, type: 'CLOSED', startTime: '12:00', endTime: '13:00' })
+          .expect(201);
+        const res = await staff(at(11, 30)).expect(409);
+        expect((res.body as { message: string }).message).toMatch(
+          /closed in the schedule/,
+        );
+        await staff(at(12)).expect(409);
+        await staff(at(13)).expect(201);
+        await staff(at(11)).expect(201);
+
+        await admin(http().post(exceptionsUrl()))
+          .send({ date: addDays(DAY, 1), type: 'CLOSED' })
+          .expect(201);
+        await staff(kyivToUtc(addDays(DAY, 1), 10 * 60).toISOString()).expect(
+          409,
+        );
+        expect(
+          await prisma.appointment.count({ where: { doctorId: doctorA } }),
+        ).toBe(2);
+      });
+
+      it('refuses weekly hours that would leave visits outside working time', async () => {
+        await staff(at(15)).expect(201);
+        await book({ startsAt: at(10) }).expect(201);
+
+        const res = await admin(
+          http().put(`/admin/doctors/${doctorA}/working-hours`),
+        )
+          .send(weekly('09:00', '12:00'))
+          .expect(409);
+        expect(
+          (res.body as Conflicts).conflicts.map((c) => [c.status, c.startsAt]),
+        ).toEqual([['CONFIRMED', at(15)]]);
+        // Розклад і записи без змін.
+        expect(
+          await prisma.workingHours.count({
+            where: { doctorId: doctorA, endMinute: 18 * 60 },
+          }),
+        ).toBe(7);
+        expect(
+          await prisma.appointment.count({ where: { doctorId: doctorA } }),
+        ).toBe(2);
+
+        // Години, у які записи вміщаються, зберігаються.
+        await admin(http().put(`/admin/doctors/${doctorA}/working-hours`))
+          .send(weekly('10:00', '16:00'))
+          .expect(200);
+        // Видалення всіх годин теж зміна.
+        await admin(http().put(`/admin/doctors/${doctorA}/working-hours`))
+          .send({ items: [] })
+          .expect(409);
+      });
+
+      it('refuses other working hours that leave a visit outside, and their removal', async () => {
+        await staff(at(10)).expect(201);
+
+        const narrow = await admin(http().post(exceptionsUrl()))
+          .send({ date: DAY, type: 'WORKING_HOURS', startTime: '14:00', endTime: '16:00' })
+          .expect(409);
+        expect(
+          (narrow.body as Conflicts).conflicts.map((c) => c.startsAt),
+        ).toEqual([at(10)]);
+        expect(
+          await prisma.scheduleException.count({ where: { doctorId: doctorA } }),
+        ).toBe(0);
+
+        // Довший день: вечірній запис можливий лише завдяки винятку.
+        const longDay = await admin(http().post(exceptionsUrl()))
+          .send({ date: DAY, type: 'WORKING_HOURS', startTime: '09:00', endTime: '21:00' })
+          .expect(201);
+        await staff(at(19)).expect(201);
+        const longDayId = (longDay.body as { id: string }).id;
+
+        const removal = await admin(
+          http().delete(`${exceptionsUrl()}/${longDayId}`),
+        ).expect(409);
+        expect(
+          (removal.body as Conflicts).conflicts.map((c) => c.startsAt),
+        ).toEqual([at(19)]);
+        expect(
+          await prisma.scheduleException.count({ where: { id: longDayId } }),
+        ).toBe(1);
+
+        // Коли вечірній запис скасовано, виняток можна прибрати.
+        const evening = await prisma.appointment.findFirstOrThrow({
+          where: { doctorId: doctorA, startsAt: new Date(at(19)) },
+        });
+        await admin(
+          http().post(`/admin/appointments/${evening.id}/cancel`),
+        ).expect(200);
+        await admin(
+          http().delete(`${exceptionsUrl()}/${longDayId}`),
+        ).expect(204);
+      });
+
+      it('does not let visits that were already outside working hours block changes', async () => {
+        // Давній запис о 20:00, зроблений до появи перевірки годин.
+        await prisma.appointment.create({
+          data: {
+            doctorId: doctorA,
+            serviceId,
+            startsAt: new Date(at(20)),
+            endsAt: new Date(at(21)),
+            status: 'CONFIRMED',
+            source: 'STAFF',
+            patientFirstName: 'Давній',
+            patientLastName: 'Запис',
+            phone: '+380501112233',
+            contactChannel: 'PHONE_CALL',
+          },
+        });
+        await admin(http().put(`/admin/doctors/${doctorA}/working-hours`))
+          .send(weekly('09:00', '17:00'))
+          .expect(200);
+        // Минулі прийоми теж не заважають.
+        await prisma.appointment.create({
+          data: {
+            doctorId: doctorA,
+            serviceId,
+            startsAt: new Date(Date.now() - 3 * HOUR_MS),
+            endsAt: new Date(Date.now() - 2 * HOUR_MS),
+            status: 'CONFIRMED',
+            source: 'STAFF',
+            patientFirstName: 'Минулий',
+            patientLastName: 'Запис',
+            phone: '+380501112244',
+            contactChannel: 'PHONE_CALL',
+          },
+        });
+        await admin(http().put(`/admin/doctors/${doctorA}/working-hours`))
+          .send({ items: [] })
+          .expect(200);
+      });
+
+      /** Тримає блокування лікаря, поки не викличуть release. */
+      async function holdDoctorLock(doctorId: string) {
+        let release = (): void => {};
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        let locked = (): void => {};
+        const taken = new Promise<void>((resolve) => (locked = resolve));
+        const holder = prisma.$transaction(
+          async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${doctorId}, 0))`;
+            locked();
+            await gate;
+          },
+          { timeout: 15_000 },
+        );
+        await taken;
+        return async () => {
+          release();
+          await holder;
+        };
+      }
+      const pause = (ms: number) =>
+        new Promise((resolve) => setTimeout(resolve, ms));
+      const closure = (from: string, to: string) =>
+        admin(http().post(exceptionsUrl())).send({
+          date: DAY,
+          type: 'CLOSED',
+          startTime: from,
+          endTime: to,
+        });
+
+      it('serialises a staff visit and a closure of the same time: closure first', async () => {
+        const release = await holdDoctorLock(doctorA);
+        const closing = closure('12:00', '13:00').then((r) => r.status);
+        await pause(200);
+        const visit = staff(at(12)).then((r) => r.status);
+        await pause(200);
+        await release();
+        expect([await closing, await visit]).toEqual([201, 409]);
+        expect(
+          await prisma.appointment.count({ where: { doctorId: doctorA } }),
+        ).toBe(0);
+      });
+
+      it('serialises a staff visit and a closure of the same time: visit first', async () => {
+        const release = await holdDoctorLock(doctorA);
+        const visit = staff(at(12)).then((r) => r.status);
+        await pause(200);
+        const closing = closure('12:00', '13:00').then((r) => r.status);
+        await pause(200);
+        await release();
+        expect([await visit, await closing]).toEqual([201, 409]);
+        expect(
+          await prisma.scheduleException.count({ where: { doctorId: doctorA } }),
+        ).toBe(0);
+      });
+
+      it('never keeps both a visit and a closure when they really race', async () => {
+        for (let hour = 9; hour < 17; hour++) {
+          const time = `${String(hour).padStart(2, '0')}:00`;
+          const end = `${String(hour + 1).padStart(2, '0')}:00`;
+          const statuses = await Promise.all([
+            staff(at(hour)).then((r) => r.status),
+            closure(time, end).then((r) => r.status),
+          ]);
+          expect(statuses.sort((a, b) => a - b)).toEqual([201, 409]);
+        }
+        // Жоден запис не лежить у закритому часі.
+        const closures = await prisma.scheduleException.findMany({
+          where: { doctorId: doctorA },
+        });
+        const visits = await prisma.appointment.findMany({
+          where: { doctorId: doctorA },
+        });
+        expect(closures.length + visits.length).toBe(8);
+        for (const visit of visits) {
+          for (const c of closures) {
+            const from = kyivToUtc(DAY, c.startMinute ?? 0).getTime();
+            const to = kyivToUtc(DAY, c.endMinute ?? 24 * 60).getTime();
+            expect(
+              visit.startsAt.getTime() < to && from < visit.endsAt.getTime(),
+            ).toBe(false);
+          }
+        }
+      });
+    });
   });
 
   describe('database guarantees', () => {

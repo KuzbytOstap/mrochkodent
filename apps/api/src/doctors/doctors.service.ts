@@ -4,11 +4,17 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import {
+  loadSchedule,
+  type ScheduleRules,
+} from '../availability/doctor-schedule.js';
+import { fitsSchedule } from '../availability/slots.js';
 import { withDoctorLock } from '../common/doctor-lock.js';
 import {
   addDays,
   dateColumnToString,
   dateStringToColumn,
+  kyivDateOf,
   kyivToUtc,
   minutesToTime,
   timeToMinutes,
@@ -21,6 +27,7 @@ import {
   AppointmentStatus,
   ScheduleExceptionType,
 } from '../generated/prisma/enums.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   CreateDoctorDto,
@@ -67,6 +74,51 @@ function toExceptionDto(row: {
     note: row.note,
   };
 }
+
+/** Поля запису, які API показує в конфлікті з розкладом. */
+const CONFLICT_SELECT = {
+  id: true,
+  status: true,
+  startsAt: true,
+  endsAt: true,
+  patientFirstName: true,
+  patientLastName: true,
+  service: { select: { name: true } },
+} as const;
+
+type ConflictRow = Omit<ScheduleConflictDto, 'serviceName'> & {
+  service: { name: string };
+};
+
+/** Запис тримає час: підтверджений або заявка, що ще не протермінувалась. */
+function activeAppointment(now: Date) {
+  return {
+    OR: [
+      { status: AppointmentStatus.CONFIRMED },
+      { status: AppointmentStatus.PENDING, expiresAt: { gt: now } },
+    ],
+  };
+}
+
+/** 409 зі списком записів, через які зміну розкладу не збережено. */
+function scheduleConflict(
+  message: string,
+  rows: ConflictRow[],
+): ConflictException {
+  return new ConflictException({
+    statusCode: 409,
+    message,
+    conflicts: rows.map(
+      ({ service, ...rest }): ScheduleConflictDto => ({
+        ...rest,
+        serviceName: service.name,
+      }),
+    ),
+  });
+}
+
+const HOURS_CONFLICT =
+  'Working hours change leaves appointments outside working time';
 
 @Injectable()
 export class DoctorsService {
@@ -182,10 +234,15 @@ export class DoctorsService {
       }
     });
 
-    await this.prisma.$transaction([
-      this.prisma.workingHours.deleteMany({ where: { doctorId: id } }),
-      this.prisma.workingHours.createMany({ data: rows }),
-    ]);
+    await withDoctorLock(this.prisma, id, async (tx) => {
+      const displaced = await displacedAppointments(tx, id, (rules) => ({
+        ...rules,
+        workingHours: rows,
+      }));
+      if (displaced.length > 0) throw scheduleConflict(HOURS_CONFLICT, displaced);
+      await tx.workingHours.deleteMany({ where: { doctorId: id } });
+      await tx.workingHours.createMany({ data: rows });
+    });
     return this.getWorkingHours(id);
   }
 
@@ -251,9 +308,27 @@ export class DoctorsService {
     };
 
     if (type === ScheduleExceptionType.WORKING_HOURS) {
-      return toExceptionDto(
-        await this.prisma.scheduleException.create({ data }),
-      );
+      const added = await withDoctorLock(this.prisma, id, async (tx) => {
+        // Інші години заміняють тижневі: записи поза ними лишилися б без
+        // робочого часу.
+        const displaced = await displacedAppointments(
+          tx,
+          id,
+          (rules) => ({
+            ...rules,
+            exceptions: [
+              ...rules.exceptions,
+              { ...data, date: dto.date },
+            ],
+          }),
+          dto.date,
+        );
+        if (displaced.length > 0) {
+          throw scheduleConflict(HOURS_CONFLICT, displaced);
+        }
+        return tx.scheduleException.create({ data });
+      });
+      return toExceptionDto(added);
     }
 
     const from = kyivToUtc(dto.date, range.startMinute ?? 0);
@@ -270,45 +345,52 @@ export class DoctorsService {
           startsAt: { lt: to },
           endsAt: { gt: from },
           // Як у розрахунку доступності: прострочена заявка вже не тримає час.
-          OR: [
-            { status: AppointmentStatus.CONFIRMED },
-            { status: AppointmentStatus.PENDING, expiresAt: { gt: new Date() } },
-          ],
+          ...activeAppointment(new Date()),
         },
         orderBy: { startsAt: 'asc' },
-        select: {
-          id: true,
-          status: true,
-          startsAt: true,
-          endsAt: true,
-          patientFirstName: true,
-          patientLastName: true,
-          service: { select: { name: true } },
-        },
+        select: CONFLICT_SELECT,
       });
       if (conflicts.length > 0) {
-        throw new ConflictException({
-          statusCode: 409,
-          message: 'Closure overlaps existing appointments',
-          conflicts: conflicts.map(
-            ({ service, ...rest }): ScheduleConflictDto => ({
-              ...rest,
-              serviceName: service.name,
-            }),
-          ),
-        });
+        throw scheduleConflict(
+          'Closure overlaps existing appointments',
+          conflicts,
+        );
       }
       return tx.scheduleException.create({ data });
     });
     return toExceptionDto(row);
   }
 
+  /**
+   * Видаляє виняток. Закриття звільняє час і видаляється завжди. Інші робочі
+   * години (WORKING_HOURS) не видаляються, якщо без них підтверджені записи
+   * чи чинні заявки опиняться поза робочим часом: 409 зі списком.
+   */
   async removeException(id: string, exceptionId: string): Promise<void> {
-    const { count } = await this.prisma.scheduleException.deleteMany({
-      where: { id: exceptionId, doctorId: id },
+    await withDoctorLock(this.prisma, id, async (tx) => {
+      const exception = await tx.scheduleException.findFirst({
+        where: { id: exceptionId, doctorId: id },
+        select: { type: true, date: true },
+      });
+      if (!exception) {
+        throw new NotFoundException('Schedule exception not found');
+      }
+      if (exception.type === ScheduleExceptionType.WORKING_HOURS) {
+        const displaced = await displacedAppointments(
+          tx,
+          id,
+          (rules) => ({
+            ...rules,
+            exceptions: rules.exceptions.filter((e) => e.id !== exceptionId),
+          }),
+          dateColumnToString(exception.date),
+        );
+        if (displaced.length > 0) {
+          throw scheduleConflict(HOURS_CONFLICT, displaced);
+        }
+      }
+      await tx.scheduleException.delete({ where: { id: exceptionId } });
     });
-    if (count === 0)
-      throw new NotFoundException('Schedule exception not found');
   }
 
   private async ensureExists(id: string): Promise<void> {
@@ -334,4 +416,47 @@ function toMinuteRange(
     throw new BadRequestException('startTime must be earlier than endTime');
   }
   return { startMinute, endMinute };
+}
+
+/**
+ * Записи лікаря, які зараз у робочих годинах, а після зміни розкладу з них
+ * випадуть. Записи, що й до зміни були поза годинами (наприклад, давні), не
+ * блокують змін, яких не стосуються. Лише ті, що ще не закінчились: минулим
+ * прийомам графік уже байдужий.
+ *
+ * @param change новий розклад із поточного (без мутацій)
+ * @param date київська дата, якщо зміна стосується лише її
+ */
+async function displacedAppointments(
+  tx: Prisma.TransactionClient,
+  doctorId: string,
+  change: (rules: ScheduleRules) => ScheduleRules,
+  date?: string,
+): Promise<ConflictRow[]> {
+  const now = new Date();
+  const appointments = await tx.appointment.findMany({
+    where: {
+      doctorId,
+      endsAt: { gt: now },
+      ...(date && {
+        startsAt: {
+          gte: kyivToUtc(date, 0),
+          lt: kyivToUtc(addDays(date, 1), 0),
+        },
+      }),
+      ...activeAppointment(now),
+    },
+    orderBy: { startsAt: 'asc' },
+    select: CONFLICT_SELECT,
+  });
+  if (appointments.length === 0) return [];
+
+  const dates = [...new Set(appointments.map((a) => kyivDateOf(a.startsAt)))];
+  const before = await loadSchedule(tx, doctorId, dates);
+  const after = change(before);
+  return appointments.filter(
+    (a) =>
+      fitsSchedule(before, a.startsAt, a.endsAt) &&
+      !fitsSchedule(after, a.startsAt, a.endsAt),
+  );
 }

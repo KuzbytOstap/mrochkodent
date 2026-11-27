@@ -1,4 +1,4 @@
-import { computeSlots, DoctorSchedule } from './slots.js';
+import { computeSlots, DoctorSchedule, fitsSchedule } from './slots.js';
 
 // 2026-12-01 це вівторок, у Києві UTC+2.
 const DATE = '2026-12-01';
@@ -187,5 +187,68 @@ describe('computeSlots', () => {
       },
     );
     expect(iso(slots)).toEqual(['07:30', '08:00']);
+  });
+});
+
+describe('fitsSchedule', () => {
+  // Київ UTC+2: 09:00 за Києвом це 07:00Z.
+  const t = (hhmm: string) => new Date(`${DATE}T${hhmm}:00+02:00`);
+  const rules = (patch: Partial<DoctorSchedule> = {}) =>
+    schedule({ workingHours: [tuesday(9 * 60, 18 * 60)], ...patch });
+
+  it('accepts a visit inside working hours, up to the very end', () => {
+    expect(fitsSchedule(rules(), t('09:00'), t('10:00'))).toBe(true);
+    expect(fitsSchedule(rules(), t('10:10'), t('10:40'))).toBe(true);
+    expect(fitsSchedule(rules(), t('17:00'), t('18:00'))).toBe(true);
+  });
+
+  it('rejects a visit that starts before or ends after working hours', () => {
+    expect(fitsSchedule(rules(), t('08:30'), t('09:30'))).toBe(false);
+    expect(fitsSchedule(rules(), t('17:30'), t('18:30'))).toBe(false);
+    expect(fitsSchedule(rules(), t('19:00'), t('20:00'))).toBe(false);
+  });
+
+  it('treats back-to-back working windows as one', () => {
+    const split = schedule({
+      workingHours: [tuesday(9 * 60, 12 * 60), tuesday(12 * 60, 15 * 60)],
+    });
+    expect(fitsSchedule(split, t('11:30'), t('12:30'))).toBe(true);
+    const lunch = schedule({
+      workingHours: [tuesday(9 * 60, 12 * 60), tuesday(13 * 60, 15 * 60)],
+    });
+    expect(fitsSchedule(lunch, t('11:30'), t('12:30'))).toBe(false);
+  });
+
+  it('rejects a visit that touches a closed interval, but not one next to it', () => {
+    const closed = rules({
+      exceptions: [
+        { date: DATE, type: 'CLOSED', startMinute: 12 * 60, endMinute: 13 * 60 },
+      ],
+    });
+    expect(fitsSchedule(closed, t('11:30'), t('12:30'))).toBe(false);
+    expect(fitsSchedule(closed, t('12:00'), t('12:30'))).toBe(false);
+    expect(fitsSchedule(closed, t('11:00'), t('12:00'))).toBe(true);
+    expect(fitsSchedule(closed, t('13:00'), t('14:00'))).toBe(true);
+  });
+
+  it('follows other working hours and whole-day closures', () => {
+    const other = rules({
+      exceptions: [
+        {
+          date: DATE,
+          type: 'WORKING_HOURS',
+          startMinute: 14 * 60,
+          endMinute: 16 * 60,
+        },
+      ],
+    });
+    expect(fitsSchedule(other, t('10:00'), t('11:00'))).toBe(false);
+    expect(fitsSchedule(other, t('14:00'), t('15:00'))).toBe(true);
+    const dayOff = rules({
+      exceptions: [
+        { date: DATE, type: 'CLOSED', startMinute: null, endMinute: null },
+      ],
+    });
+    expect(fitsSchedule(dayOff, t('10:00'), t('11:00'))).toBe(false);
   });
 });

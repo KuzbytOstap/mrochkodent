@@ -104,8 +104,17 @@ export class AdminDoctorsController {
   }
 
   @Put(':id/working-hours')
-  @ApiOperation({ summary: 'Замінити тижневий розклад лікаря' })
+  @ApiOperation({
+    summary: 'Замінити тижневий розклад лікаря',
+    description:
+      'Не зберігається, якщо підтверджені записи чи чинні заявки, які ще не закінчились, після зміни опиняться поза робочими годинами.',
+  })
   @ApiOkResponse({ type: [WorkingHoursDto] })
+  @ApiConflictResponse({
+    type: ScheduleConflictResponseDto,
+    description:
+      'Записи опиняться поза робочими годинами; нічого не збережено',
+  })
   setWorkingHours(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetWorkingHoursDto,
@@ -127,13 +136,13 @@ export class AdminDoctorsController {
   @ApiOperation({
     summary: 'Додати виняток у розклад',
     description:
-      'WORKING_HOURS задає інші робочі години дня замість тижневих. CLOSED закриває весь день (без часу) або проміжок; закриття перетинатися з підтвердженими записами й чинними заявками не може. Без type: без часу це CLOSED на весь день, із часом WORKING_HOURS.',
+      'WORKING_HOURS задає інші робочі години дня замість тижневих і не зберігається, якщо записи цього дня опиняться поза ними. CLOSED закриває весь день (без часу) або проміжок і не зберігається, якщо перетинається з підтвердженими записами чи чинними заявками. Без type: без часу це CLOSED на весь день, із часом WORKING_HOURS.',
   })
   @ApiCreatedResponse({ type: ScheduleExceptionDto })
   @ApiConflictResponse({
     type: ScheduleConflictResponseDto,
     description:
-      'Закриття перетинається з підтвердженим записом чи чинною заявкою; нічого не збережено',
+      'Закриття перетинається із записами або з інших годин записи випадуть; нічого не збережено',
   })
   addException(
     @Param('id', ParseUUIDPipe) id: string,
@@ -144,8 +153,17 @@ export class AdminDoctorsController {
 
   @Delete(':id/schedule-exceptions/:exceptionId')
   @HttpCode(204)
-  @ApiOperation({ summary: 'Видалити виняток' })
+  @ApiOperation({
+    summary: 'Видалити виняток',
+    description:
+      'Закриття (CLOSED) видаляється завжди. Інші робочі години (WORKING_HOURS) не видаляються, якщо без них записи опиняться поза робочим часом.',
+  })
   @ApiNoContentResponse()
+  @ApiConflictResponse({
+    type: ScheduleConflictResponseDto,
+    description:
+      'Без цих годин записи опиняться поза робочим часом; нічого не видалено',
+  })
   removeException(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('exceptionId', ParseUUIDPipe) exceptionId: string,
